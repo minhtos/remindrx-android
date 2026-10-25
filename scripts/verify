@@ -40,6 +40,14 @@ print(f"verify: unit tests: {t} run, {f} failed, {e} errors, {s} skipped")
 sys.exit(1 if t == 0 or f or e else 0)
 PY
 ls -l "$ROOT/app/build/outputs/apk/debug/app-debug.apk"
+
+# Privacy guard: the merged manifest (app + every library) must not request network access.
+MERGED="$ROOT/app/build/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml"
+if grep -E 'android.permission.(INTERNET|ACCESS_NETWORK_STATE)' "$MERGED"; then
+  echo "verify: FAIL — merged manifest requests network permissions (privacy claim is structural)" >&2
+  exit 1
+fi
+echo "verify: merged manifest has no INTERNET / ACCESS_NETWORK_STATE"
 # ---- END STAGES ----
 
 mkdir -p "$(dirname "$MARKER")"
