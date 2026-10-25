@@ -25,7 +25,8 @@ private const val TODAY = "today"
 private const val MEDS = "meds"
 private const val SETTINGS = "settings"
 private const val DETAIL = "med/{id}"
-private const val ENTRY = "entry?medId={medId}"
+private const val ENTRY = "entry?medId={medId}&scan={scan}"
+private const val ADD = "entry?scan=true"
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
 
@@ -63,17 +64,24 @@ fun AppNav() {
         },
     ) { padding ->
         NavHost(nav, startDestination = TODAY, modifier = Modifier.padding(padding)) {
-            composable(TODAY) { TodayScreen(onAdd = { nav.navigate("entry") }) }
-            composable(MEDS) { MedicationsScreen(onAdd = { nav.navigate("entry") }, onOpen = { nav.navigate("med/$it") }) }
+            composable(TODAY) { TodayScreen(onAdd = { nav.navigate(ADD) }) }
+            composable(MEDS) { MedicationsScreen(onAdd = { nav.navigate(ADD) }, onOpen = { nav.navigate("med/$it") }) }
             composable(SETTINGS) { SettingsScreen() }
             composable(DETAIL, arguments = listOf(navArgument("id") { type = NavType.LongType })) { entry ->
                 val id = entry.arguments!!.getLong("id")
                 MedicationDetailScreen(id, onEdit = { nav.navigate("entry?medId=$id") }, onDeleted = { nav.popBackStack(MEDS, inclusive = false) })
             }
-            composable(ENTRY, arguments = listOf(navArgument("medId") { type = NavType.LongType; defaultValue = -1L })) { entry ->
+            composable(
+                ENTRY,
+                arguments = listOf(
+                    navArgument("medId") { type = NavType.LongType; defaultValue = -1L },
+                    navArgument("scan") { type = NavType.BoolType; defaultValue = false },
+                ),
+            ) { entry ->
                 val medId = entry.arguments!!.getLong("medId").takeIf { it >= 0 }
                 EntryScreen(
                     medicationId = medId,
+                    startWithScan = entry.arguments!!.getBoolean("scan"),
                     onDone = { nav.popBackStack(TODAY, inclusive = false) },
                     onCancel = { nav.popBackStack() },
                 )

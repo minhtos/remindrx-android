@@ -5,6 +5,9 @@ import java.time.LocalDate
 
 enum class StartDay { TODAY, TOMORROW }
 
+/** Form fields a label scan can prefill. */
+enum class LabelField { NAME, STRENGTH, DOSE, FREQUENCY, MEAL, QUANTITY, FILL_DATE }
+
 /** Manual-entry form state. Pure so the safety rules (nothing pre-selected, nothing guessed) are testable. */
 data class EntryDraft(
     val name: String = "",
@@ -20,7 +23,29 @@ data class EntryDraft(
     val timesEdited: Boolean = false,
     val quantity: String = "",
     val fillDate: LocalDate? = null,
+    /** What the label scan suggested, kept so the UI can mark fields that still hold the label's value. Null for manual entry. */
+    val label: ParsedLabel? = null,
 ) {
+    /** True while the field still holds a non-blank value read from the label (an edit by the patient clears the mark). */
+    fun fromLabel(field: LabelField): Boolean {
+        val l = label ?: return false
+        return when (field) {
+            LabelField.NAME -> l.name.isNotBlank() && name == l.name
+            LabelField.STRENGTH -> l.strength.isNotBlank() && strength == l.strength
+            LabelField.DOSE -> l.doseText.isNotBlank() && doseText == l.doseText
+            LabelField.FREQUENCY -> l.frequency != null && frequency == l.frequency
+            LabelField.MEAL -> l.mealRelation != MealRelation.NONE && mealRelation == l.mealRelation
+            LabelField.QUANTITY -> l.quantity != null && quantity == l.quantity.toString()
+            LabelField.FILL_DATE -> l.fillDate != null && fillDate == l.fillDate
+        }
+    }
+
+    val labelFields: List<LabelField> get() = LabelField.entries.filter { fromLabel(it) }
+
+    /** The scan could not tell how often; shown until the patient picks. Never defaulted. */
+    val frequencyUnreadable: Boolean get() = label != null && label.frequency == null && frequency == null
+
+
     fun withFrequency(value: FrequencyKind, anchors: Anchors): EntryDraft = copy(
         frequency = value,
         weekday = if (value == FrequencyKind.ONCE_WEEKLY) weekday else null,
@@ -75,6 +100,34 @@ data class EntryDraft(
     fun quantityDispensed(): Double? = quantityValue?.takeIf { it > 0.0 }
 
     companion object {
+        const val FREQUENCY_UNREADABLE_NOTICE =
+            "We could not read how often to take this. For your safety, we will not guess. " +
+                "Choose how often from your label or your pharmacist's instructions."
+
+        /**
+         * Prefill from a label scan. Pure: nothing is saved or scheduled until the patient reaches the confirm
+         * screen and taps Confirm. An unreadable frequency stays null, so the form cannot continue until it is picked.
+         */
+        fun fromLabel(parsed: ParsedLabel, anchors: Anchors): EntryDraft {
+            var draft = EntryDraft(
+                name = parsed.name,
+                strength = parsed.strength,
+                doseText = parsed.doseText,
+                mealRelation = parsed.mealRelation,
+                quantity = parsed.quantity?.toString().orEmpty(),
+                fillDate = parsed.fillDate,
+                label = parsed,
+            )
+            parsed.frequency?.let { draft = draft.withFrequency(it, anchors) }
+            val hinted = when (parsed.timeHint) {
+                TimeHint.BEDTIME -> anchors.bedtime
+                TimeHint.EVENING -> anchors.dinner
+                else -> null
+            }
+            if (hinted != null && parsed.frequency == FrequencyKind.ONCE_DAILY) draft = draft.copy(times = listOf(hinted), timesEdited = true)
+            return draft
+        }
+
         fun from(medication: MedicationInfo, directions: Directions, dispense: DispenseInfo?, today: LocalDate): EntryDraft =
             EntryDraft(
                 name = medication.name,

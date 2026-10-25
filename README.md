@@ -27,6 +27,24 @@ hardware.** See [`PLAN.md`](PLAN.md) for the approved plan and milestones.
   (MedicationDispense), `dose_event` (MedicationAdministration), plus a non-FHIR `scheduled_alarm` table that
   mirrors what AlarmManager holds. Schema exported to `app/schemas/`.
 
+## M2 behaviour (scan)
+
+- **Add** opens a scan step: take a photo (CameraX), choose an existing photo (system photo picker, no storage
+  permission), or enter it yourself. Camera permission is requested when "Take a photo" is tapped; denial leaves
+  gallery and manual entry working. Camera photos are deleted from the app cache once read.
+- **OCR**: ML Kit Text Recognition, bundled on-device model. The text is shown verbatim under "What the camera
+  read" (form and confirm screens).
+- **Parser** (`domain/LabelParser.kt`, pure Kotlin, port of the iOS rule-based interpreter limited to what the M1
+  engine schedules): name + strength, amount ("1 tablet", "1/2 tablet"), frequency (once/twice/three/four times
+  daily incl. QD/BID/TID/QID, once weekly, every other day), meal relation, bedtime/morning/evening wording
+  (pre-picks the dose time for a once-daily dose only), quantity, fill date (month-first numeric, ISO, "Sep 15, 2026").
+- **Never guess**: anything else (as needed, every N hours, 5 times daily, taper, monthly, twice weekly...) leaves
+  frequency unset, shows the iOS notice, and the form stays blocked until the patient picks. OCR-confusable
+  amounts/strengths/quantities ("l", "O", "1O", "3O") are left blank, never repaired. Ambiguous dates are read
+  month-first (US labels), as on iOS.
+- Prefilled fields carry an icon + "From your label. Check it." until the patient edits them. Nothing is saved or
+  scheduled until Confirm on the confirm screen.
+
 ## Permissions
 
 - `SCHEDULE_EXACT_ALARM` (not `USE_EXACT_ALARM`). If not granted (Android 12+), Today shows a persistent banner
@@ -34,7 +52,11 @@ hardware.** See [`PLAN.md`](PLAN.md) for the approved plan and milestones.
   back to inexact (`setAndAllowWhileIdle`).
 - `POST_NOTIFICATIONS` (API 33+) is requested right after the first Confirm. If denied, Today shows a banner
   that opens the app's notification settings.
-- `RECEIVE_BOOT_COMPLETED` to re-arm alarms. No network permission.
+- `RECEIVE_BOOT_COMPLETED` to re-arm alarms.
+- `CAMERA`, requested in context when scanning (camera hardware is optional).
+- **No network permission.** ML Kit's bundled recognizer drags `INTERNET` and `ACCESS_NETWORK_STATE` into the
+  merged manifest; the app manifest removes them (`tools:node="remove"`) and `scripts/verify` fails if either
+  reappears.
 
 ## Toolchain
 

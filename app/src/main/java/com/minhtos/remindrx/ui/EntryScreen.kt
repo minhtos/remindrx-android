@@ -1,5 +1,7 @@
 package com.minhtos.remindrx.ui
 
+import android.content.Context
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -40,11 +42,15 @@ import com.minhtos.remindrx.Graph
 import com.minhtos.remindrx.domain.Directions
 import com.minhtos.remindrx.domain.EntryDraft
 import com.minhtos.remindrx.domain.FrequencyKind
+import com.minhtos.remindrx.domain.LabelField
+import com.minhtos.remindrx.domain.LabelParser
 import com.minhtos.remindrx.domain.MealRelation
 import com.minhtos.remindrx.domain.MedicationInfo
 import com.minhtos.remindrx.domain.StartDay
 import com.minhtos.remindrx.domain.Summary
+import com.minhtos.remindrx.ocr.LabelOcr
 import com.minhtos.remindrx.ui.theme.Tokens
+import java.io.File
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -55,9 +61,20 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-class EntryViewModel(private val graph: Graph, private val editingMedicationId: Long?) : ViewModel() {
+class EntryViewModel(private val graph: Graph, private val editingMedicationId: Long?, startWithScan: Boolean) : ViewModel() {
     private val _draft = MutableStateFlow(EntryDraft())
     val draft: StateFlow<EntryDraft> = _draft.asStateFlow()
+
+    /** The scan step comes first when adding. Scanning only prefills the draft; it never saves or schedules. */
+    private val _scanning = MutableStateFlow(startWithScan && editingMedicationId == null)
+    val scanning: StateFlow<Boolean> = _scanning.asStateFlow()
+
+    private val _scanState = MutableStateFlow<ScanState>(ScanState.Idle)
+    val scanState: StateFlow<ScanState> = _scanState.asStateFlow()
+
+    /** The recognized text, verbatim, for the "What the camera read" view. */
+    private val _ocrText = MutableStateFlow<String?>(null)
+    val ocrText: StateFlow<String?> = _ocrText.asStateFlow()
 
     /** The confirm screen is a separate step: nothing is saved or scheduled until [confirm]. */
     private val _confirming = MutableStateFlow(false)
@@ -71,6 +88,33 @@ class EntryViewModel(private val graph: Graph, private val editingMedicationId: 
     init {
         if (editingMedicationId != null) {
             viewModelScope.launch { graph.service.load(editingMedicationId)?.let { _draft.value = it } }
+        }
+    }
+
+    fun skipScan() { _scanning.value = false }
+
+    fun readImage(context: Context, image: Uri) {
+        if (_scanState.value == ScanState.Reading) return
+        _scanState.value = ScanState.Reading
+        viewModelScope.launch {
+            val text = try {
+                LabelOcr.read(context, image)
+            } catch (e: Exception) {
+                null
+            } finally {
+                // Camera photos live only in the app cache; drop them as soon as they are read.
+                if (image.scheme == "file") image.path?.let { File(it).delete() }
+            }
+            when {
+                text == null -> _scanState.value = ScanState.Failed("The photo could not be read. Try another photo, or enter the medication yourself.")
+                text.isBlank() -> _scanState.value = ScanState.Failed("No text was found in that photo. Try a clearer, well-lit photo of the label, or enter it yourself.")
+                else -> {
+                    _ocrText.value = text
+                    _draft.value = EntryDraft.fromLabel(LabelParser.parse(text), anchors)
+                    _scanState.value = ScanState.Idle
+                    _scanning.value = false
+                }
+            }
         }
     }
 
@@ -90,10 +134,13 @@ class EntryViewModel(private val graph: Graph, private val editingMedicationId: 
 }
 
 @Composable
-fun EntryScreen(medicationId: Long?, onDone: () -> Unit, onCancel: () -> Unit) {
+fun EntryScreen(medicationId: Long?, startWithScan: Boolean, onDone: () -> Unit, onCancel: () -> Unit) {
     val context = LocalContext.current
-    val vm: EntryViewModel = viewModel(key = "entry-$medicationId", factory = graphFactory { EntryViewModel(it, medicationId) })
+    val vm: EntryViewModel = viewModel(key = "entry-$medicationId-$startWithScan", factory = graphFactory { EntryViewModel(it, medicationId, startWithScan) })
     val draft by vm.draft.collectAsStateWithLifecycle()
+    val scanning by vm.scanning.collectAsStateWithLifecycle()
+    val scanState by vm.scanState.collectAsStateWithLifecycle()
+    val ocrText by vm.ocrText.collectAsStateWithLifecycle()
     val confirming by vm.confirming.collectAsStateWithLifecycle()
     val saving by vm.saving.collectAsStateWithLifecycle()
 
@@ -102,9 +149,12 @@ fun EntryScreen(medicationId: Long?, onDone: () -> Unit, onCancel: () -> Unit) {
 
     BackHandler(enabled = confirming) { vm.backToEdit() }
 
-    if (confirming) {
+    if (scanning) {
+        ScanStep(state = scanState, onImage = { vm.readImage(context.applicationContext, it) }, onManual = vm::skipScan, onCancel = onCancel)
+    } else if (confirming) {
         ConfirmStep(
             draft = draft,
+            ocrText = ocrText,
             anchors = vm.anchors,
             editing = medicationId != null,
             askPermission = askPermission,
@@ -122,7 +172,7 @@ fun EntryScreen(medicationId: Long?, onDone: () -> Unit, onCancel: () -> Unit) {
             onBack = vm::backToEdit,
         )
     } else {
-        FormStep(draft = draft, anchors = vm.anchors, editing = medicationId != null, update = vm::update, onReview = vm::review, onCancel = onCancel)
+        FormStep(draft = draft, ocrText = ocrText, anchors = vm.anchors, editing = medicationId != null, update = vm::update, onReview = vm::review, onCancel = onCancel)
     }
 }
 
@@ -132,6 +182,7 @@ private val weekdays = DayOfWeek.entries
 @Composable
 private fun FormStep(
     draft: EntryDraft,
+    ocrText: String?,
     anchors: com.minhtos.remindrx.domain.Anchors,
     editing: Boolean,
     update: ((EntryDraft) -> EntryDraft) -> Unit,
@@ -140,6 +191,7 @@ private fun FormStep(
 ) {
     var editingTime by remember { mutableStateOf<Int?>(null) }
     var pickingDate by remember { mutableStateOf(false) }
+    var showingRead by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier.verticalScroll(rememberScrollState()).padding(Tokens.GapLarge),
@@ -147,13 +199,23 @@ private fun FormStep(
     ) {
         Text(if (editing) "Edit medication" else "Add medication", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
 
+        if (draft.label != null) {
+            NoticeBanner("Some details below were read from your label. Check each one against the bottle before you continue.")
+            if (ocrText != null) {
+                OutlinedButton(onClick = { showingRead = true }, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text("What the camera read") }
+            }
+        }
+
         SectionTitle("Medication")
-        OutlinedTextField(draft.name, { v -> update { it.copy(name = v) } }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(draft.strength, { v -> update { it.copy(strength = v) } }, label = { Text("Strength (optional, e.g. 50 mg)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        val fromLabel = @Composable { field: LabelField -> if (draft.fromLabel(field)) FromLabelTag() }
+        OutlinedTextField(draft.name, { v -> update { it.copy(name = v) } }, label = { Text("Name") }, supportingText = { fromLabel(LabelField.NAME) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(draft.strength, { v -> update { it.copy(strength = v) } }, label = { Text("Strength (optional, e.g. 50 mg)") }, supportingText = { fromLabel(LabelField.STRENGTH) }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(draft.form, { v -> update { it.copy(form = v) } }, label = { Text("Form (optional, e.g. tablet)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(draft.doseText, { v -> update { it.copy(doseText = v) } }, label = { Text("Amount each time (optional, e.g. 1 tablet)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(draft.doseText, { v -> update { it.copy(doseText = v) } }, label = { Text("Amount each time (optional, e.g. 1 tablet)") }, supportingText = { fromLabel(LabelField.DOSE) }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
         SectionTitle("How often?")
+        if (draft.frequencyUnreadable) NoticeBanner(EntryDraft.FREQUENCY_UNREADABLE_NOTICE, warning = true)
+        fromLabel(LabelField.FREQUENCY)
         Column {
             FrequencyKind.entries.forEach { f ->
                 RadioRow(Summary.frequencyLabel(f), f, draft.frequency) { picked -> update { it.withFrequency(picked, anchors) } }
@@ -171,6 +233,7 @@ private fun FormStep(
         }
 
         SectionTitle("With meals?")
+        fromLabel(LabelField.MEAL)
         Column {
             MealRelation.entries.forEach { m ->
                 RadioRow(Summary.mealLabel(m), m, draft.mealRelation) { picked -> update { it.withMealRelation(picked, anchors) } }
@@ -190,7 +253,7 @@ private fun FormStep(
         SectionTitle("Pharmacy fill (optional)")
         OutlinedTextField(
             draft.quantity, { v -> update { it.copy(quantity = v) } },
-            label = { Text("Quantity dispensed") }, singleLine = true,
+            label = { Text("Quantity dispensed") }, supportingText = { fromLabel(LabelField.QUANTITY) }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth(),
         )
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Gap)) {
@@ -202,6 +265,8 @@ private fun FormStep(
             }
         }
 
+        fromLabel(LabelField.FILL_DATE)
+
         val problems = draft.problems()
         problems.forEach { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
 
@@ -211,6 +276,7 @@ private fun FormStep(
         TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text("Cancel") }
     }
 
+    if (showingRead && ocrText != null) CameraReadDialog(ocrText) { showingRead = false }
     editingTime?.let { index ->
         TimePickerDialog(
             initial = draft.times[index],
@@ -236,6 +302,7 @@ private fun FormStep(
 @Composable
 private fun ConfirmStep(
     draft: EntryDraft,
+    ocrText: String?,
     anchors: com.minhtos.remindrx.domain.Anchors,
     editing: Boolean,
     askPermission: Boolean,
@@ -245,6 +312,7 @@ private fun ConfirmStep(
 ) {
     val today = LocalDate.now()
     val directions = draft.toDirections(today)
+    var showingRead by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier.verticalScroll(rememberScrollState()).padding(Tokens.GapLarge),
         verticalArrangement = Arrangement.spacedBy(Tokens.GapLarge),
@@ -256,12 +324,30 @@ private fun ConfirmStep(
             style = MaterialTheme.typography.bodyLarge,
         )
         Card(modifier = Modifier.fillMaxWidth()) { ScheduleSummary(MedicationInfo(draft.name.trim(), draft.strength.trim().ifBlank { null }, draft.form.trim().ifBlank { null }), directions, anchors, today, draft.quantity, draft.fillDate) }
+        val labelFields = draft.labelFields
+        if (labelFields.isNotEmpty()) {
+            NoticeBanner("Read from your label: ${labelFields.joinToString(", ") { labelFieldName(it) }}. Check each one against the bottle.")
+        }
+        if (ocrText != null) {
+            OutlinedButton(onClick = { showingRead = true }, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text("What the camera read") }
+        }
         if (askPermission) {
             Text("After you confirm, Android will ask to allow notifications so your reminders can appear.", style = MaterialTheme.typography.bodyMedium)
         }
         Button(onClick = onConfirm, enabled = !saving, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text("Confirm and start reminders") }
         OutlinedButton(onClick = onBack, enabled = !saving, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text("Go back and edit") }
     }
+    if (showingRead && ocrText != null) CameraReadDialog(ocrText) { showingRead = false }
+}
+
+private fun labelFieldName(field: LabelField): String = when (field) {
+    LabelField.NAME -> "name"
+    LabelField.STRENGTH -> "strength"
+    LabelField.DOSE -> "amount each time"
+    LabelField.FREQUENCY -> "how often"
+    LabelField.MEAL -> "meals"
+    LabelField.QUANTITY -> "quantity"
+    LabelField.FILL_DATE -> "fill date"
 }
 
 /** What exactly will be scheduled: medication, amount, days, times, meal relation, fill. Shared with the detail view. */

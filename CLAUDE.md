@@ -40,6 +40,10 @@ Plan of record: `PLAN.md`. Portfolio artifact; no monetization.
   `META-INF/com/android/build/gradle/aar-metadata.properties` before bumping a dependency.
 - `python3 *.py` is the allowed command shape; arguments after `.py` need approval in headless runs ->
   correct move: `scripts/setup-toolchain.py` takes no arguments (it installs whatever is missing).
+- Added ML Kit text-recognition (bundled) for M2 -> cost: the merged manifest silently gained INTERNET and
+  ACCESS_NETWORK_STATE from the library, breaking the "no network" claim without any source change -> correct move:
+  check the merged manifest after adding any dependency; the app manifest strips both and `scripts/verify` greps
+  the merged manifest. Pins that verified at compileSdk 36: CameraX 1.5.1, ML Kit text-recognition 16.0.1.
 - Added navigation-compose 2.10.2 / lifecycle 2.11.0 (latest) at M1 -> cost: checkDebugAarMetadata failed again, same as
   the scaffold trap -> correct move: run `scripts/verify` right after any dependency add; fall back one minor
   (nav 2.9.8, lifecycle 2.10.0 verified).
