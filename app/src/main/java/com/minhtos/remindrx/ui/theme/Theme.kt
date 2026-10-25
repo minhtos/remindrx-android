@@ -17,6 +17,9 @@ object Tokens {
     /** Minimum touch target (Material accessibility guidance). */
     val MinTouchTarget = 48.dp
     val ScreenPadding = 24.dp
+    val Gap = 8.dp
+    val GapLarge = 16.dp
+    val StateIconSize = 24.dp
 }
 
 private val LightColors = lightColorScheme(

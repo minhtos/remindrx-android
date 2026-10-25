@@ -23,7 +23,8 @@ Plan of record: `PLAN.md`. Portfolio artifact; no monetization.
   - The patient confirms EVERY parsed or entered schedule before it activates, including edits and rescans.
   - An unreadable frequency stays unset; the user defines it manually. Never default or guess a frequency.
   - Prescriber is not a modeled field.
-- compileSdk is 36 by plan: Compose BOM must stay ≤ 2026.06.01 and core-ktx ≤ 1.18.x (newer need compileSdk 37).
+- compileSdk is 36 by plan: Compose BOM must stay ≤ 2026.06.01, core-ktx ≤ 1.18.x, navigation-compose ≤ 2.9.8 and
+  lifecycle ≤ 2.10.0 (newer need compileSdk 37). Room 2.8.5 + KSP 2.3.12 are fine.
 - No network permission, no account, no analytics in V1.
 - Two-stage gate: Stage L (`./scripts/verify`) before commit; Stage C (green CI push run on the exact head SHA,
   `android.yml`) before a PR is presented. `verify --ci` and `.project.json` `conventions.ci` opt-in are board task B-001.
@@ -39,3 +40,6 @@ Plan of record: `PLAN.md`. Portfolio artifact; no monetization.
   `META-INF/com/android/build/gradle/aar-metadata.properties` before bumping a dependency.
 - `python3 *.py` is the allowed command shape; arguments after `.py` need approval in headless runs ->
   correct move: `scripts/setup-toolchain.py` takes no arguments (it installs whatever is missing).
+- Added navigation-compose 2.10.2 / lifecycle 2.11.0 (latest) at M1 -> cost: checkDebugAarMetadata failed again, same as
+  the scaffold trap -> correct move: run `scripts/verify` right after any dependency add; fall back one minor
+  (nav 2.9.8, lifecycle 2.10.0 verified).

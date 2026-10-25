@@ -1,5 +1,9 @@
 <resources>
     <string name="app_name">RemindRx</string>
-    <string name="placeholder_title">RemindRx</string>
-    <string name="placeholder_body">Proof of concept. Medication reminders arrive in M1.</string>
+    <string name="channel_doses">Dose reminders</string>
+    <string name="channel_doses_description">Reminders to take your medications</string>
+    <string name="notification_title">Time for your medication</string>
+    <string name="action_take">Take</string>
+    <string name="action_snooze">Snooze</string>
+    <string name="action_skip">Skip</string>
 </resources>
