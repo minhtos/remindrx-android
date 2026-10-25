@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">RemindRx</string>
+    <string name="placeholder_title">RemindRx</string>
+    <string name="placeholder_body">Proof of concept. Medication reminders arrive in M1.</string>
+</resources>

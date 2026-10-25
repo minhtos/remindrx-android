@@ -1,0 +1,47 @@
+#!/bin/bash
+# Project verification gate (Stage L). Exit non-zero on ANY failure. On success
+# the .claude/verify-ok marker is refreshed — the require-verify hook blocks
+# `git commit` / `gh pr create` whenever a source file is newer than it.
+#
+# Stages: unit tests (JVM) -> build (assembleDebug). No format/lint/typecheck
+# stage yet: Kotlin type-checking happens inside compilation, and no
+# formatter or linter is configured. Add them here when they are.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+MARKER="$ROOT/.claude/verify-ok"
+rm -f "$MARKER"
+
+# Toolchain: default to the user-space install from scripts/setup-toolchain.py;
+# CI (or anyone else) can override via JAVA_HOME / ANDROID_HOME.
+if [ -z "${JAVA_HOME:-}" ] && [ -d "$HOME/opt/jdk-17" ]; then
+  export JAVA_HOME="$HOME/opt/jdk-17"
+fi
+if [ -z "${ANDROID_HOME:-}" ] && [ -d "$HOME/android-sdk" ]; then
+  export ANDROID_HOME="$HOME/android-sdk"
+fi
+: "${JAVA_HOME:?JAVA_HOME unset and ~/opt/jdk-17 missing — run: python3 -I scripts/setup-toolchain.py}"
+: "${ANDROID_HOME:?ANDROID_HOME unset and ~/android-sdk missing — run: python3 -I scripts/setup-toolchain.py}"
+
+# ---- STAGES ----
+echo "verify: unit tests + build (testDebugUnitTest assembleDebug)"
+"$ROOT/gradlew" -p "$ROOT" --console=plain testDebugUnitTest assembleDebug
+
+# Report the real test count from the JUnit XML results.
+RESULTS="$ROOT/app/build/test-results/testDebugUnitTest"
+python3 - "$RESULTS" <<'PY'
+import sys, pathlib, xml.etree.ElementTree as ET
+t = f = e = s = 0
+for p in pathlib.Path(sys.argv[1]).glob("*.xml"):
+    r = ET.parse(p).getroot()
+    t += int(r.get("tests", 0)); f += int(r.get("failures", 0))
+    e += int(r.get("errors", 0)); s += int(r.get("skipped", 0))
+print(f"verify: unit tests: {t} run, {f} failed, {e} errors, {s} skipped")
+sys.exit(1 if t == 0 or f or e else 0)
+PY
+ls -l "$ROOT/app/build/outputs/apk/debug/app-debug.apk"
+# ---- END STAGES ----
+
+mkdir -p "$(dirname "$MARKER")"
+touch "$MARKER"
+echo "verify: all stages passed"

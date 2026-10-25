@@ -1,0 +1,41 @@
+# RemindRx for Android (remindrx-android)
+
+Android proof of concept for the medication loop (enter/scan → confirm → schedule → notify → Take/Snooze/Skip).
+Plan of record: `PLAN.md`. Portfolio artifact; no monetization.
+
+## Stack
+- Language / runtime: Kotlin 2.4.21, Jetpack Compose (Material 3), JDK 17
+- Build: Gradle 9.8.2 wrapper, AGP 9.4.1, version catalog `gradle/libs.versions.toml`
+- Android: `applicationId` `com.minhtos.remindrx`, minSdk 26, targetSdk 36, compileSdk 36
+- Toolchain (user space): `python3 -I scripts/setup-toolchain.py` → `~/opt/jdk-17`, `~/android-sdk`
+- Verify: `./scripts/verify` (Stage L: JVM unit tests + assembleDebug)
+
+## Conventions
+- Single `:app` module until there is a real reason to split.
+- UI uses `ui/theme/Tokens` only — no hex or dp literals in screens. Touch targets ≥ 48dp
+  (`Tokens.MinTouchTarget`). Dose state never by color alone (icon + text too).
+- Model mirrors FHIR R4 (MedicationRequest / MedicationDispense / MedicationAdministration); keep field
+  names close to FHIR so the later FHIR-JSON CI test is a mapping, not a redesign.
+
+## Project-specific rules
+- Never modify `~/projects/remindrx-ios`. Read it as the blueprint only.
+- Safety spec (non-negotiable):
+  - The patient confirms EVERY parsed or entered schedule before it activates, including edits and rescans.
+  - An unreadable frequency stays unset; the user defines it manually. Never default or guess a frequency.
+  - Prescriber is not a modeled field.
+- compileSdk is 36 by plan: Compose BOM must stay ≤ 2026.06.01 and core-ktx ≤ 1.18.x (newer need compileSdk 37).
+- No network permission, no account, no analytics in V1.
+- Two-stage gate: Stage L (`./scripts/verify`) before commit; Stage C (green CI push run on the exact head SHA,
+  `android.yml`) before a PR is presented. `verify --ci` and `.project.json` `conventions.ci` opt-in are board task B-001.
+- Camera, exact alarms and notifications need a real device; green CI does not cover them.
+- `.work/` is gitignored (template convention): the board is local to this VM.
+
+## Traps
+- Format: trap -> cost -> correct move. Add an entry whenever an incident
+  teaches something a future session would otherwise relearn the hard way.
+  Never delete entries; correct them.
+- Taking the newest AndroidX with compileSdk 36 -> cost: first scaffold verify failed in
+  checkDebugAarMetadata (13 AARs need compileSdk 37) -> correct move: check `minCompileSdk` in the AAR's
+  `META-INF/com/android/build/gradle/aar-metadata.properties` before bumping a dependency.
+- `python3 *.py` is the allowed command shape; arguments after `.py` need approval in headless runs ->
+  correct move: `scripts/setup-toolchain.py` takes no arguments (it installs whatever is missing).

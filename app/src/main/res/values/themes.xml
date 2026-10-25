@@ -1,0 +1,4 @@
+<resources>
+    <!-- Window theme only; all in-app styling comes from Compose (ui/theme/Theme.kt). -->
+    <style name="Theme.RemindRx" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

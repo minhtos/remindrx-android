@@ -1,0 +1,21 @@
+.env
+.env.*
+!.env.example
+build/
+.DS_Store
+.claude/settings.local.json
+.claude/verify-ok
+CLAUDE.local.md
+.work/
+
+# Android / Gradle
+.gradle/
+.kotlin/
+local.properties
+*.iml
+.idea/
+captures/
+*.apk
+*.aab
+*.keystore
+*.jks

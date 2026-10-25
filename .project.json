@@ -1,0 +1,1 @@
+{"conventions":{"build":"./gradlew assembleDebug","format":"","languages":["kotlin"],"lint":"","packageManager":"gradle","test":"./scripts/verify","typecheck":"","unitTest":"./gradlew testDebugUnitTest","toolchainSetup":"python3 -I scripts/setup-toolchain.py"},"preferences":{"autonomy":"gate-all","tdd":"pragmatic"},"version":1}
