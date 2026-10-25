@@ -4,8 +4,37 @@ Android proof-of-concept companion to the iOS app `remindrx-ios`: enter a
 prescription's directions, confirm the schedule, get a dose notification,
 and answer it with Take / Snooze / Skip. Fully local — no account, no network.
 
-Status: **scaffold only.** The app is a placeholder Compose screen. See
-[`PLAN.md`](PLAN.md) for the approved plan and milestones.
+Status: **M1 (alarm loop, manual entry) implemented; alarms verified by build and JVM tests only, not on
+hardware.** See [`PLAN.md`](PLAN.md) for the approved plan and milestones.
+
+## M1 behaviour
+
+- **Entry**: name, optional strength/form/amount, frequency (Once/Twice/Three/Four times daily, Once weekly,
+  Every other day), meal relation, editable dose times, optional quantity + fill date. No frequency is ever
+  pre-selected; weekly needs a weekday and every-other-day needs a today/tomorrow start.
+- **Confirm gate**: a summary screen; nothing is saved or scheduled until Confirm. Edits go through it again
+  (the old reminders stay until then).
+- **Anchors** (Settings): wake 7:00, breakfast 8:00, lunch 12:30, dinner 18:00, bedtime 22:30. QD = breakfast;
+  BID = breakfast + dinner; TID = breakfast + lunch + dinner; QID = wake (breakfast if tied to a meal) + lunch +
+  dinner + bedtime. Before/after a meal shifts meal times by -30/+30 min. Confirmed times are stored per
+  medication, so changing Settings never moves an already-confirmed schedule.
+- **Alarms**: a rolling 7-day window per medication; each fired alarm tops the window up (self-perpetuating).
+  App launch, boot, app update, clock/time-zone change and exact-alarm permission change rebuild everything.
+  Edit/delete cancel and rebuild. Snooze is 10 minutes. A dose unanswered for 2 hours shows as Missed (derived
+  for display, not stored).
+- **Data model** (Room, FHIR R4 shaped; `data/Entities.kt`): `medication` (Medication, nullable RxNorm code),
+  `medication_request` (MedicationRequest + dosageInstruction.timing), `medication_dispense`
+  (MedicationDispense), `dose_event` (MedicationAdministration), plus a non-FHIR `scheduled_alarm` table that
+  mirrors what AlarmManager holds. Schema exported to `app/schemas/`.
+
+## Permissions
+
+- `SCHEDULE_EXACT_ALARM` (not `USE_EXACT_ALARM`). If not granted (Android 12+), Today shows a persistent banner
+  "Exact alarms are off — reminders may be late. Tap to allow." that opens the system setting, and alarms fall
+  back to inexact (`setAndAllowWhileIdle`).
+- `POST_NOTIFICATIONS` (API 33+) is requested right after the first Confirm. If denied, Today shows a banner
+  that opens the app's notification settings.
+- `RECEIVE_BOOT_COMPLETED` to re-arm alarms. No network permission.
 
 ## Toolchain
 
