@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.AspectRatio
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -90,12 +91,14 @@ fun ScanStep(state: ScanState, photoCount: Int, onImage: (Uri) -> Unit, onRead: 
         cameraOn = granted
     }
 
+    // Back before any capture cancels to the scan step with nothing collected; after captures it acts like Done.
     BackHandler(enabled = cameraOn) { cameraOn = false }
 
     if (cameraOn) {
         CameraCapture(
-            onCaptured = { cameraOn = false; onImage(it) },
-            onCancel = { cameraOn = false },
+            photoCount = photoCount,
+            onCaptured = onImage,
+            onDone = { cameraOn = false },
             onFailed = { cameraOn = false; cameraFailed = true },
         )
         return
@@ -169,7 +172,7 @@ fun ScanStep(state: ScanState, photoCount: Int, onImage: (Uri) -> Unit, onRead: 
 
 /** Live preview with a capture button. Photos go to the app cache and are deleted once read. */
 @Composable
-private fun CameraCapture(onCaptured: (Uri) -> Unit, onCancel: () -> Unit, onFailed: () -> Unit) {
+private fun CameraCapture(photoCount: Int, onCaptured: (Uri) -> Unit, onDone: () -> Unit, onFailed: () -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val previewView = remember { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FIT_CENTER } }
@@ -183,6 +186,9 @@ private fun CameraCapture(onCaptured: (Uri) -> Unit, onCancel: () -> Unit, onFai
         ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).setResolutionSelector(resolution).build()
     }
     var provider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var camera by remember { mutableStateOf<Camera?>(null) }
+    var torchOn by remember { mutableStateOf(false) }
+    val hasTorch = camera?.cameraInfo?.hasFlashUnit() == true
 
     LaunchedEffect(Unit) {
         try {
@@ -195,12 +201,13 @@ private fun CameraCapture(onCaptured: (Uri) -> Unit, onCancel: () -> Unit, onFai
             }
             val preview = Preview.Builder().setResolutionSelector(resolution).build().also { it.surfaceProvider = previewView.surfaceProvider }
             p.unbindAll()
-            p.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
+            camera = p.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
             provider = p
         } catch (e: Exception) {
             onFailed()
         }
     }
+    LaunchedEffect(camera, torchOn) { camera?.takeIf { hasTorch }?.cameraControl?.enableTorch(torchOn) }
     DisposableEffect(Unit) { onDispose { provider?.unbindAll() } }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -210,7 +217,21 @@ private fun CameraCapture(onCaptured: (Uri) -> Unit, onCancel: () -> Unit, onFai
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(Tokens.GapLarge),
             verticalArrangement = Arrangement.spacedBy(Tokens.Gap),
         ) {
-            Button(
+            if (photoCount > 0) {
+                Text(
+                    if (photoCount == 1) "1 photo of this label" else "$photoCount photos of this label",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    modifier = Modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(Tokens.Gap)).padding(horizontal = Tokens.GapLarge, vertical = Tokens.Gap),
+                )
+            }
+            if (hasTorch) {
+                OutlinedButton(
+                    onClick = { torchOn = !torchOn },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget).background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(Tokens.GapLarge)),
+                ) { Text(if (torchOn) "Torch: on (tap to turn off)" else "Torch: off (tap to turn on)", color = Color.White) }
+            }
+            if (photoCount < LabelText.MAX_PHOTOS) Button(
                 onClick = {
                     val file = File.createTempFile("label", ".jpg", context.cacheDir)
                     imageCapture.takePicture(
@@ -223,8 +244,8 @@ private fun CameraCapture(onCaptured: (Uri) -> Unit, onCancel: () -> Unit, onFai
                     )
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget),
-            ) { Text("Take photo") }
-            Button(onClick = onCancel, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text("Back") }
+            ) { Text(if (photoCount > 0) "Add another angle" else "Take photo") }
+            Button(onClick = onDone, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text(if (photoCount > 0) "Done" else "Back") }
         }
     }
 }
