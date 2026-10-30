@@ -14,6 +14,8 @@ data class ConsensusResult(
     val acceptedFrames: Int,
     /** Full OCR text of the accepted frame that agreed with the consensus on the most fields. */
     val bestFrameText: String?,
+    /** [LabelParser.supportingLines] of the best frame, for the evidence view. */
+    val supporting: LabelParser.SupportingLines = LabelParser.SupportingLines.EMPTY,
 ) {
     fun vote(field: ConsensusField): FieldVote = fields.getValue(field)
 
@@ -39,6 +41,12 @@ class ScanConsensus(private val stabilityWindow: Int = STABILITY_WINDOW) {
 
     val acceptedFrames: Int get() = frames.size
 
+    /** Raw OCR text of every accepted frame, in order (NDC search for the drug matcher). */
+    val frameTexts: List<String> get() = frames.map { it.text }
+
+    /** Per accepted frame, the name-ish OCR fragments for the drug matcher (the frame's parsed name + strength lines). */
+    fun frameFragments(): List<List<String>> = frames.map { DrugMatcher.fragmentsOf(it.text, it.parsed.name) }
+
     /** Adds one accepted frame. The caller drops blank-text frames; [parsed] defaults to the unchanged parser. */
     fun add(text: String, parsed: ParsedLabel = LabelParser.parse(text)) {
         frames += Frame(text, parsed)
@@ -61,6 +69,7 @@ class ScanConsensus(private val stabilityWindow: Int = STABILITY_WINDOW) {
             strength = win<String>(ConsensusField.STRENGTH).orEmpty(),
             doseText = win<String>(ConsensusField.DOSE_TEXT).orEmpty(),
             frequency = win(ConsensusField.FREQUENCY),
+            frequencyEvidence = winningEvidence(win<FrequencyKind>(ConsensusField.FREQUENCY)),
             mealRelation = win<MealRelation>(ConsensusField.MEAL_RELATION) ?: MealRelation.NONE,
             timeHint = win(ConsensusField.TIME_HINT),
             quantity = win(ConsensusField.QUANTITY),
@@ -70,8 +79,13 @@ class ScanConsensus(private val stabilityWindow: Int = STABILITY_WINDOW) {
             val w = winners.getValue(f)
             FieldVote(w?.second ?: 0, frames.size, w != null && (streaks[f]?.second ?: 0) >= stabilityWindow)
         }
-        return ConsensusResult(parsed, fields, frames.size, best?.text)
+        return ConsensusResult(parsed, fields, frames.size, best?.text, best?.let { LabelParser.supportingLines(it.text) } ?: LabelParser.SupportingLines.EMPTY)
     }
+
+    /** Strongest evidence tier among the frames that read the winning frequency (a frame that dropped "twice" is weaker, not contradictory). */
+    private fun winningEvidence(winner: FrequencyKind?): FrequencyEvidence =
+        if (winner == null) FrequencyEvidence.NONE
+        else frames.filter { it.parsed.frequency == winner }.maxOfOrNull { it.parsed.frequencyEvidence } ?: FrequencyEvidence.NONE
 
     /** The field's vote key for one frame: null when the frame offers no evidence. */
     private fun key(field: ConsensusField, p: ParsedLabel): Any? = when (field) {
