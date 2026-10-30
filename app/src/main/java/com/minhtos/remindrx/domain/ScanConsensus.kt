@@ -44,8 +44,8 @@ class ScanConsensus(private val stabilityWindow: Int = STABILITY_WINDOW) {
     /** Raw OCR text of every accepted frame, in order (NDC search for the drug matcher). */
     val frameTexts: List<String> get() = frames.map { it.text }
 
-    /** Per accepted frame, the name-ish OCR fragments for the drug matcher (the frame's parsed name + strength lines). */
-    fun frameFragments(): List<List<String>> = frames.map { DrugMatcher.fragmentsOf(it.text, it.parsed.name) }
+    /** Per accepted frame, its name-zone candidates as a drug-matcher source (a frame without a name zone abstains). */
+    fun frameFragments(): List<DrugMatcher.Source> = frames.map { DrugMatcher.sourceOf(it.text) }
 
     /** Adds one accepted frame. The caller drops blank-text frames; [parsed] defaults to the unchanged parser. */
     fun add(text: String, parsed: ParsedLabel = LabelParser.parse(text)) {

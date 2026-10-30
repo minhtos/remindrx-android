@@ -42,6 +42,23 @@ class ChannelRead(val parsed: ParsedLabel, val supporting: LabelParser.Supportin
     }
 }
 
+/**
+ * Whether the stitched label strip took part in a merge, and if not why. STRIP_UNREADABLE: a strip existed but OCR
+ * found no text in it.
+ */
+enum class PanoramaStatus {
+    PRESENT, NO_FRAMES_ACCEPTED, STRIP_TOO_SHORT, STRIP_UNREADABLE;
+
+    companion object {
+        /** From the stitcher at Done: [hasStrip] = a usable panorama was handed over. */
+        fun of(acceptedStripFrames: Int, hasStrip: Boolean) = when {
+            hasStrip -> PRESENT
+            acceptedStripFrames == 0 -> NO_FRAMES_ACCEPTED
+            else -> STRIP_TOO_SHORT
+        }
+    }
+}
+
 data class MergedScan(
     val name: MergedField<String>,
     val strength: MergedField<String>,
@@ -53,6 +70,8 @@ data class MergedScan(
     val quantity: MergedField<Int>,
     val fillDate: MergedField<LocalDate>,
     val match: DrugMatch,
+    /** Why the label strip did or did not take part; the evidence dialog says it in plain words. */
+    val panoramaStatus: PanoramaStatus = PanoramaStatus.PRESENT,
 ) {
     val fields: Map<LabelField, MergedField<*>>
         get() = mapOf(
@@ -84,7 +103,12 @@ data class MergedScan(
  * Pure Kotlin. It only combines what the channels produced: nothing is invented and no frequency is ever defaulted.
  */
 object ScanMerger {
-    fun merge(consensus: ChannelRead?, panorama: ChannelRead?, match: DrugMatch): MergedScan {
+    fun merge(
+        consensus: ChannelRead?,
+        panorama: ChannelRead?,
+        match: DrugMatch,
+        panoramaStatus: PanoramaStatus = if (panorama != null) PanoramaStatus.PRESENT else PanoramaStatus.NO_FRAMES_ACCEPTED,
+    ): MergedScan {
         val c = consensus?.parsed ?: ParsedLabel()
         val p = panorama?.parsed ?: ParsedLabel()
         val cs = consensus?.supporting ?: LabelParser.SupportingLines.EMPTY
@@ -103,6 +127,7 @@ object ScanMerger {
             quantity = quantity(c.quantity, p.quantity, cs.quantity, ps.quantity),
             fillDate = fillDate(c.fillDate, p.fillDate),
             match = match,
+            panoramaStatus = panoramaStatus,
         )
     }
 

@@ -47,6 +47,8 @@ import com.minhtos.remindrx.RemindRxApp
 import com.minhtos.remindrx.domain.ConsensusField
 import com.minhtos.remindrx.domain.ConsensusResult
 import com.minhtos.remindrx.domain.DrugMatch
+import com.minhtos.remindrx.domain.DrugMatcher
+import com.minhtos.remindrx.domain.PanoramaStatus
 import com.minhtos.remindrx.domain.Gray
 import com.minhtos.remindrx.domain.LabelStitcher
 import com.minhtos.remindrx.domain.MatchConfidence
@@ -70,9 +72,10 @@ import kotlinx.coroutines.withContext
 /** Everything a finished Rotate session hands to the confirm flow. [panorama] is null when the strip was too short to use. */
 class RotateScanResult(
     val consensus: ConsensusResult,
-    val frameFragments: List<List<String>>,
+    val frameFragments: List<DrugMatcher.Source>,
     val frameTexts: List<String>,
     val panorama: Gray?,
+    val panoramaStatus: PanoramaStatus,
 )
 
 /**
@@ -214,7 +217,7 @@ fun RotateScan(onDone: (RotateScanResult) -> Unit, onCancel: () -> Unit, onFaile
                 onClick = {
                     stitcher.finish()
                     val strip = if (stitcher.canFinish) stitcher.panorama() else null
-                    onDone(RotateScanResult(consensus.result(), consensus.frameFragments(), consensus.frameTexts, strip))
+                    onDone(RotateScanResult(consensus.result(), consensus.frameFragments(), consensus.frameTexts, strip, PanoramaStatus.of(stitcher.accepted, strip != null)))
                 },
                 enabled = ready,
                 colors = if (emphasized) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),

@@ -196,24 +196,18 @@ object LabelParser {
     private val strengthToken = Regex("\\b([0-9OoIl][0-9OoIl.]*)\\s?(mcg|mg|ml|g|iu|units?)\\b", RegexOption.IGNORE_CASE)
     private val cleanNumber = Regex("\\d+(?:\\.\\d+)?")
 
+    /** Strength: the first strength line, unchanged. Name: the label's name zone ([NameZoneExtractor]), never the directions. */
     private fun nameAndStrength(lines: List<String>): Pair<String, String> {
-        val candidates = lines.withIndex().filter { !skip.containsMatchIn(it.value) }
-        for ((index, line) in candidates) {
+        val name = NameZoneExtractor.bestName(lines.joinToString("\n"))?.let(::titleCase).orEmpty()
+        for (line in lines.filter { !skip.containsMatchIn(it) }) {
             val m = strengthToken.find(line) ?: continue
-            val before = line.substring(0, m.range.first).trim()
             val strength = if (cleanNumber.matches(m.groupValues[1])) "${m.groupValues[1]} ${m.groupValues[2].lowercase()}" else ""
-            val name = nameWords(before)
-                // Strength on its own line ("500 MG TABLET"): the line above is the drug name.
-                ?: lines.getOrNull(index - 1)?.takeIf { !skip.containsMatchIn(it) && !sigStop.containsMatchIn(it) }?.let { nameWords(it) }
-            return (name ?: "") to strength
+            return name to strength
         }
-        return "" to ""
+        return name to ""
     }
 
-    private fun nameWords(s: String): String? {
-        if (!Regex("^[A-Za-z][A-Za-z\\-' ]*[A-Za-z]$").matches(s)) return null
-        return s.lowercase().split(" ").filter { it.isNotEmpty() }.joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
-    }
+    private fun titleCase(s: String) = s.lowercase().split(" ").filter { it.isNotEmpty() }.joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
 
     private fun instructions(lines: List<String>): String {
         val i = lines.indexOfFirst { sigStart.containsMatchIn(it) }

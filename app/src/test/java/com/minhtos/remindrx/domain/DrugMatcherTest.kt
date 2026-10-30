@@ -160,7 +160,7 @@ class DrugMatcherTest {
         assertEquals("capsule", DrugMatcher.formHintOf("1 capsule"))
         assertEquals("tablet", DrugMatcher.formHintOf("TAKE 2 TABS"))
         assertNull(DrugMatcher.formHintOf("hello"))
-        assertNotNull(DrugMatcher.fragmentsOf("DOXYCYCLINE MONO 100MG CAP\nQty 28", "Doxycycline Mono"))
+        assertEquals(listOf("DOXYCYCLINE MONO"), DrugMatcher.sourceOf("DOXYCYCLINE MONO 100MG CAP\nQty 28").fragments)
     }
 
     @Test fun `tokenSim rewards prefixes and substrings and rejects noise`() {

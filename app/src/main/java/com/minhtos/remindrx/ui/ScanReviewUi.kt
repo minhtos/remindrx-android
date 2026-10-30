@@ -37,6 +37,7 @@ import com.minhtos.remindrx.domain.LabelField
 import com.minhtos.remindrx.domain.MealRelation
 import com.minhtos.remindrx.domain.MergedField
 import com.minhtos.remindrx.domain.MergedScan
+import com.minhtos.remindrx.domain.PanoramaStatus
 import com.minhtos.remindrx.domain.ScanSource
 import com.minhtos.remindrx.domain.Summary
 import com.minhtos.remindrx.ui.theme.Tokens
@@ -162,7 +163,10 @@ fun EvidenceDialog(scanImagePath: String?, merged: MergedScan, singleViewText: S
                     Text("The flattened label the text was read from. Scroll sideways to see all of it.", style = MaterialTheme.typography.bodyMedium)
                     PanoramaStrip(bitmap, Tokens.PanoramaViewerHeight)
                 } else if (singleViewText != null) {
-                    Text("No label scan was captured. This is one single camera view, word for word. If it differs from your label, trust the label.", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "${panoramaReason(merged.panoramaStatus)} This is one single camera view, word for word. If it differs from your label, trust the label.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                     Text(singleViewText, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
                 }
                 merged.fields.forEach { (field, mf) ->
@@ -176,6 +180,13 @@ fun EvidenceDialog(scanImagePath: String?, merged: MergedScan, singleViewText: S
         },
         confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = Tokens.MinTouchTarget)) { Text("Close") } },
     )
+}
+
+private fun panoramaReason(status: PanoramaStatus): String = when (status) {
+    PanoramaStatus.NO_FRAMES_ACCEPTED -> "No label scan was captured — no camera frames could be joined into a label strip."
+    PanoramaStatus.STRIP_TOO_SHORT -> "No label scan was captured — the label strip came out too short."
+    PanoramaStatus.STRIP_UNREADABLE -> "No label scan was captured — no text could be read from the label strip."
+    PanoramaStatus.PRESENT -> "No label scan image is available."
 }
 
 private fun shown(v: Any?): String = when (v) {

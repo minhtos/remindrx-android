@@ -30,8 +30,11 @@ data class DrugMatch(
  * Pure Kotlin. Salt words (monohydrate, hyclate...) count as full tokens, so "MONO" cannot crown a hyclate entry.
  */
 class DrugMatcher(private val db: DrugDatabase) {
-    /** One OCR frame or the panorama read: its fragments share [weight] equally. */
-    class Source(val fragments: List<String>, val weight: Double = 1.0)
+    /**
+     * One OCR frame or the panorama read: its fragments share [weight] equally. [strengths] holds the strength each
+     * fragment printed with (key = trimmed lower-case fragment); a fragment's own strength beats the label-wide one.
+     */
+    class Source(val fragments: List<String>, val weight: Double = 1.0, val strengths: Map<String, String> = emptyMap())
 
     private class Prepared(val dbIndex: Int, val entry: DrugEntry, val tokens: List<String>, val brands: List<List<String>>, val identity: String)
 
@@ -63,13 +66,12 @@ class DrugMatcher(private val db: DrugDatabase) {
             }
             pool = ndcIdx
         }
-        if (wanted != null) {
-            val pruned = pool.filter { prepared[it].entry.let { e -> e.unit == wanted.second && Math.abs(e.strength - wanted.first) < 1e-6 } }
-            // An NDC pool with no entry of the parsed strength keeps the pool: the strength may be what is wrong.
-            if (pruned.isNotEmpty() || ndcIdx.isEmpty()) pool = pruned
-        }
-        return vote(sources, pool, hint)
+        return vote(sources, pool, hint, wanted, ndcIdx.isNotEmpty())
     }
+
+    /** Pool entries with exactly this strength. */
+    private fun withStrength(pool: List<Int>, s: Pair<Double, String>) =
+        pool.filter { prepared[it].entry.let { e -> e.unit == s.second && Math.abs(e.strength - s.first) < 1e-6 } }
 
     /** Convenience: each fragment is its own weight-1 source. */
     fun matchFragments(fragments: List<String>, strength: String? = null, formHint: String? = null, ndcTexts: List<String> = emptyList()) =
@@ -88,7 +90,12 @@ class DrugMatcher(private val db: DrugDatabase) {
 
     // ---- voting -------------------------------------------------------------------------------
 
-    private fun vote(sources: List<Source>, pool: List<Int>, hint: String?): DrugMatch {
+    /**
+     * Votes only over the fragments the sources carry (name-zone candidates): a source with none abstains and adds no
+     * weight, so junk frames cannot dilute the share, margin or aggregate. Each fragment is pruned by its own strength,
+     * else by [labelStrength]; an NDC-derived pool with no entry of that strength is kept whole (the strength may be what is wrong).
+     */
+    private fun vote(sources: List<Source>, pool: List<Int>, hint: String?, labelStrength: Pair<Double, String>?, fromNdc: Boolean): DrugMatch {
         if (pool.isEmpty()) return DrugMatch.NONE
         val cache = HashMap<String, Map<String, Scored>>()
         val voteWeight = HashMap<String, Double>()
@@ -101,7 +108,10 @@ class DrugMatcher(private val db: DrugDatabase) {
             if (frags.isEmpty()) continue
             val w = source.weight / frags.size
             for (f in frags) {
-                val scores = cache.getOrPut(f) { scoreFragment(f, pool, hint) }
+                val wanted = source.strengths[f.lowercase()]?.let(::parseStrength) ?: labelStrength
+                val fragPool = if (wanted == null) pool else withStrength(pool, wanted).let { if (it.isEmpty() && fromNdc) pool else it }
+                if (fragPool.isEmpty()) continue
+                val scores = cache.getOrPut("$f|$wanted") { scoreFragment(f, fragPool, hint) }
                 allWeight += w
                 scores.forEach { (id, s) -> aggregate[id] = (aggregate[id] ?: 0.0) + w * s.score }
                 val top = scores.values.maxWithOrNull(compareBy({ it.score }, { it.identity })) ?: continue
@@ -218,11 +228,13 @@ class DrugMatcher(private val db: DrugDatabase) {
             return m.groupValues[1].toDouble() to unit
         }
 
-        /** Candidate name fragments of one OCR text: the parsed name, lines with a strength token, and "substituted for" lines. */
-        fun fragmentsOf(text: String, parsedName: String = ""): List<String> {
-            val lines = LabelParser.supportingLines(text).nameStrength +
-                text.lines().map { it.trim() }.filter { it.contains("substituted", ignoreCase = true) }
-            return (listOf(parsedName) + lines).filter { it.isNotBlank() }.distinct()
+        /** The name-zone candidates of one OCR text as a voting source; a text with no name zone yields a source that abstains. */
+        fun sourceOf(text: String, weight: Double = 1.0): Source {
+            val candidates = NameZoneExtractor.candidates(text)
+            return Source(
+                candidates.map { it.name }, weight,
+                candidates.mapNotNull { c -> c.strength?.let { c.name.lowercase() to it } }.toMap(),
+            )
         }
 
         /** Form word from the dose text or any text ("1 capsule", "100MG CAP"); null when none is present. */

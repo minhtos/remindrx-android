@@ -160,7 +160,7 @@ class EntryViewModel(private val graph: Graph, private val editingMedicationId: 
                 return@launch
             }
             val merged = withContext(Dispatchers.Default) {
-                RotateScan.combine(graph.drugMatcher, r.consensus.takeIf { liveUsable }, r.frameFragments, r.frameTexts, stripText)
+                RotateScan.combine(graph.drugMatcher, r.consensus.takeIf { liveUsable }, r.frameFragments, r.frameTexts, stripText, r.panoramaStatus)
             }
             clearScanImage()
             _scanImagePath.value = saved?.takeIf { !stripText.isNullOrBlank() }?.path
