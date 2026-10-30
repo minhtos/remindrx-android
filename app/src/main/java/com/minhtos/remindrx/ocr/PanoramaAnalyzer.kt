@@ -35,20 +35,25 @@ class PanoramaAnalyzer(
 
     override fun analyze(image: ImageProxy) {
         try {
-            val now = System.currentTimeMillis()
-            if (closed || now - lastStart < minIntervalMs) return
-            lastStart = now
-            val plane = image.planes[0]
-            val gray = LumaFrame.toGray(plane.buffer, plane.rowStride, plane.pixelStride, image.width, image.height, image.imageInfo.rotationDegrees)
-            val outcome = try {
-                stitcher.offer(gray, now)
-            } catch (e: IllegalArgumentException) {
-                FrameOutcome.IGNORED // frame size changed mid-scan (rotation); skip it, the panorama is untouched
-            }
-            publish(grew = outcome == FrameOutcome.ACCEPTED || outcome == FrameOutcome.WRAPPED)
+            process(image)
         } finally {
             image.close()
         }
+    }
+
+    /** Offers the frame to the stitcher if the interval has passed. Does not close [image]; the caller owns it. */
+    fun process(image: ImageProxy) {
+        val now = System.currentTimeMillis()
+        if (closed || now - lastStart < minIntervalMs) return
+        lastStart = now
+        val plane = image.planes[0]
+        val gray = LumaFrame.toGray(plane.buffer, plane.rowStride, plane.pixelStride, image.width, image.height, image.imageInfo.rotationDegrees)
+        val outcome = try {
+            stitcher.offer(gray, now)
+        } catch (e: IllegalArgumentException) {
+            FrameOutcome.IGNORED // frame size changed mid-scan (rotation); skip it, the panorama is untouched
+        }
+        publish(grew = outcome == FrameOutcome.ACCEPTED || outcome == FrameOutcome.WRAPPED)
     }
 
     /** Re-publish current counts, e.g. after the patient taps Done. */

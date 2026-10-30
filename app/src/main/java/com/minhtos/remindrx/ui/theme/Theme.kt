@@ -22,6 +22,8 @@ object Tokens {
     val StateIconSize = 24.dp
     val PanoramaPreviewHeight = 96.dp
     val PanoramaViewerHeight = 200.dp
+    val PlainBorder = 1.dp
+    val SelectedBorder = 3.dp
 }
 
 private val LightColors = lightColorScheme(
