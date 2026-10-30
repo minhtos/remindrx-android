@@ -50,6 +50,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.minhtos.remindrx.domain.ConsensusResult
+import com.minhtos.remindrx.domain.Gray
 import com.minhtos.remindrx.ui.theme.Tokens
 import java.io.File
 import kotlin.coroutines.resume
@@ -73,6 +74,7 @@ fun ScanStep(
     state: ScanState,
     onImage: (Uri) -> Unit,
     onLive: (ConsensusResult) -> Unit,
+    onPanorama: (Gray) -> Unit,
     onManual: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -80,16 +82,27 @@ fun ScanStep(
     var cameraOn by remember { mutableStateOf(false) }
     var liveOn by remember { mutableStateOf(false) }
     var wantLive by remember { mutableStateOf(false) }
+    var panoOn by remember { mutableStateOf(false) }
+    var wantPano by remember { mutableStateOf(false) }
     var cameraDenied by remember { mutableStateOf(false) }
     var cameraFailed by remember { mutableStateOf(false) }
 
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let(onImage) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         cameraDenied = !granted
-        if (wantLive) liveOn = granted else cameraOn = granted
+        if (wantPano) panoOn = granted else if (wantLive) liveOn = granted else cameraOn = granted
     }
 
     BackHandler(enabled = cameraOn) { cameraOn = false }
+
+    if (panoOn) {
+        PanoramaScan(
+            onDone = { panoOn = false; onPanorama(it) },
+            onCancel = { panoOn = false },
+            onFailed = { panoOn = false; cameraFailed = true },
+        )
+        return
+    }
 
     if (liveOn) {
         LiveScan(
@@ -140,6 +153,7 @@ fun ScanStep(
             onClick = {
                 cameraFailed = false
                 wantLive = false
+                wantPano = false
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                     cameraOn = true
                 } else {
@@ -153,6 +167,7 @@ fun ScanStep(
             onClick = {
                 cameraFailed = false
                 wantLive = true
+                wantPano = false
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                     liveOn = true
                 } else {
@@ -162,6 +177,20 @@ fun ScanStep(
             enabled = !busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget),
         ) { Text("Live scan — rotate the bottle") }
+        Button(
+            onClick = {
+                cameraFailed = false
+                wantLive = false
+                wantPano = true
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    panoOn = true
+                } else {
+                    permission.launch(Manifest.permission.CAMERA)
+                }
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget),
+        ) { Text("Panoramic scan — rotate the bottle") }
         OutlinedButton(
             onClick = { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
             enabled = !busy,

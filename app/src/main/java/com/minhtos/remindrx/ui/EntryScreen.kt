@@ -43,6 +43,7 @@ import com.minhtos.remindrx.domain.ConsensusResult
 import com.minhtos.remindrx.domain.Directions
 import com.minhtos.remindrx.domain.EntryDraft
 import com.minhtos.remindrx.domain.FrequencyKind
+import com.minhtos.remindrx.domain.Gray
 import com.minhtos.remindrx.domain.LabelField
 import com.minhtos.remindrx.domain.LabelParser
 import com.minhtos.remindrx.domain.MealRelation
@@ -50,17 +51,20 @@ import com.minhtos.remindrx.domain.MedicationInfo
 import com.minhtos.remindrx.domain.StartDay
 import com.minhtos.remindrx.domain.Summary
 import com.minhtos.remindrx.ocr.LabelOcr
+import com.minhtos.remindrx.ocr.PanoramaOcr
 import com.minhtos.remindrx.ui.theme.Tokens
 import java.io.File
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class EntryViewModel(private val graph: Graph, private val editingMedicationId: Long?, startWithScan: Boolean) : ViewModel() {
     private val _draft = MutableStateFlow(EntryDraft())
@@ -76,6 +80,10 @@ class EntryViewModel(private val graph: Graph, private val editingMedicationId: 
     /** The recognized text, verbatim, for the "What the camera read" view. */
     private val _ocrText = MutableStateFlow<String?>(null)
     val ocrText: StateFlow<String?> = _ocrText.asStateFlow()
+
+    /** Path of the flattened panorama PNG in the app cache (panoramic scan only), for "View the label scan". */
+    private val _scanImagePath = MutableStateFlow<String?>(null)
+    val scanImagePath: StateFlow<String?> = _scanImagePath.asStateFlow()
 
     /** The confirm screen is a separate step: nothing is saved or scheduled until [confirm]. */
     private val _confirming = MutableStateFlow(false)
@@ -128,6 +136,54 @@ class EntryViewModel(private val graph: Graph, private val editingMedicationId: 
         _scanning.value = false
     }
 
+    /**
+     * Panoramic scan finished: save the flattened label as a cache PNG, OCR it once, then the same prefill-only
+     * hand-off as the other paths. The patient still reviews and confirms.
+     */
+    fun usePanorama(context: Context, panorama: Gray) {
+        if (_scanState.value == ScanState.Reading) return
+        _scanState.value = ScanState.Reading
+        viewModelScope.launch {
+            var saved: File? = null
+            val text = try {
+                val bitmap = withContext(Dispatchers.Default) { PanoramaOcr.forOcr(panorama) }
+                saved = withContext(Dispatchers.IO) {
+                    File.createTempFile("label-scan-", ".png", context.cacheDir).also { f ->
+                        f.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                    }
+                }
+                PanoramaOcr.read(bitmap)
+            } catch (e: Exception) {
+                null
+            }
+            when {
+                text == null -> {
+                    saved?.delete()
+                    _scanState.value = ScanState.Failed("The panoramic scan could not be read. Try again, use a photo, or enter the medication yourself.")
+                }
+                text.isBlank() -> {
+                    saved?.delete()
+                    _scanState.value = ScanState.Failed("No text was found in the panoramic scan. Try again with more light, or enter it yourself.")
+                }
+                else -> {
+                    clearScanImage()
+                    _scanImagePath.value = saved?.path
+                    _ocrText.value = text
+                    _draft.value = EntryDraft.fromLabel(LabelParser.parse(text), anchors)
+                    _scanState.value = ScanState.Idle
+                    _scanning.value = false
+                }
+            }
+        }
+    }
+
+    private fun clearScanImage() {
+        _scanImagePath.value?.let { File(it).delete() }
+        _scanImagePath.value = null
+    }
+
+    override fun onCleared() = clearScanImage()
+
     fun update(change: (EntryDraft) -> EntryDraft) = _draft.update(change)
     fun review() { if (_draft.value.canContinue) _confirming.value = true }
     fun backToEdit() { _confirming.value = false }
@@ -151,6 +207,7 @@ fun EntryScreen(medicationId: Long?, startWithScan: Boolean, onDone: () -> Unit,
     val scanning by vm.scanning.collectAsStateWithLifecycle()
     val scanState by vm.scanState.collectAsStateWithLifecycle()
     val ocrText by vm.ocrText.collectAsStateWithLifecycle()
+    val scanImagePath by vm.scanImagePath.collectAsStateWithLifecycle()
     val confirming by vm.confirming.collectAsStateWithLifecycle()
     val saving by vm.saving.collectAsStateWithLifecycle()
 
@@ -160,11 +217,12 @@ fun EntryScreen(medicationId: Long?, startWithScan: Boolean, onDone: () -> Unit,
     BackHandler(enabled = confirming) { vm.backToEdit() }
 
     if (scanning) {
-        ScanStep(state = scanState, onImage = { vm.readImage(context.applicationContext, it) }, onLive = vm::useConsensus, onManual = vm::skipScan, onCancel = onCancel)
+        ScanStep(state = scanState, onImage = { vm.readImage(context.applicationContext, it) }, onLive = vm::useConsensus, onPanorama = { vm.usePanorama(context.applicationContext, it) }, onManual = vm::skipScan, onCancel = onCancel)
     } else if (confirming) {
         ConfirmStep(
             draft = draft,
             ocrText = ocrText,
+            scanImagePath = scanImagePath,
             anchors = vm.anchors,
             editing = medicationId != null,
             askPermission = askPermission,
@@ -313,6 +371,7 @@ private fun FormStep(
 private fun ConfirmStep(
     draft: EntryDraft,
     ocrText: String?,
+    scanImagePath: String?,
     anchors: com.minhtos.remindrx.domain.Anchors,
     editing: Boolean,
     askPermission: Boolean,
@@ -323,6 +382,7 @@ private fun ConfirmStep(
     val today = LocalDate.now()
     val directions = draft.toDirections(today)
     var showingRead by remember { mutableStateOf(false) }
+    var showingScan by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier.verticalScroll(rememberScrollState()).padding(Tokens.GapLarge),
         verticalArrangement = Arrangement.spacedBy(Tokens.GapLarge),
@@ -341,6 +401,9 @@ private fun ConfirmStep(
         if (ocrText != null) {
             OutlinedButton(onClick = { showingRead = true }, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text("What the camera read") }
         }
+        if (scanImagePath != null) {
+            OutlinedButton(onClick = { showingScan = true }, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text("View the label scan") }
+        }
         if (askPermission) {
             Text("After you confirm, Android will ask to allow notifications so your reminders can appear.", style = MaterialTheme.typography.bodyMedium)
         }
@@ -348,6 +411,7 @@ private fun ConfirmStep(
         OutlinedButton(onClick = onBack, enabled = !saving, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text("Go back and edit") }
     }
     if (showingRead && ocrText != null) CameraReadDialog(ocrText) { showingRead = false }
+    if (showingScan && scanImagePath != null) LabelScanViewer(scanImagePath) { showingScan = false }
 }
 
 private fun labelFieldName(field: LabelField): String = when (field) {
