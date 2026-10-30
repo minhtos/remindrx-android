@@ -182,9 +182,38 @@ object LabelParser {
             val name = nameWords(before)
                 // Strength on its own line ("500 MG TABLET"): the line above is the drug name.
                 ?: lines.getOrNull(index - 1)?.takeIf { !skip.containsMatchIn(it) && !sigStop.containsMatchIn(it) }?.let { nameWords(it) }
-            return (name ?: "") to strength
+            return (name?.let { repairName(it, lines) } ?: "") to strength
         }
         return "" to ""
+    }
+
+    private val letterWord = Regex("[A-Za-z]+")
+    private val nameContext = Regex("substituted", RegexOption.IGNORE_CASE)
+
+    /**
+     * Multi-photo text can leave the strength line with an edge fragment ("CYCLINE MONO") while a fuller form of the
+     * name sits on other lines ("DOXYCYCLINE MO"). Each token is repaired only from a word actually present in the OCR
+     * text, and only when exactly one candidate exists; otherwise it is kept as read. Nothing is ever invented.
+     * - Suffix: another word (letters, length >= 4) ends with the token and is longer ("cycline" -> "doxycycline").
+     * - Prefix: a trailing token of <= 3 letters is expanded only from words on name-context lines (a strength line or
+     *   "substituted"), never from sig lines, so "MO" never becomes "MOUTH".
+     */
+    private fun repairName(name: String, lines: List<String>): String {
+        fun words(from: List<String>) = from.flatMap { letterWord.findAll(it).map { m -> m.value.lowercase() } }.filter { it.length >= 4 }.toSet()
+        val all = words(lines)
+        val context = words(lines.filter { strengthToken.containsMatchIn(it) || nameContext.containsMatchIn(it) })
+        val tokens = name.lowercase().split(" ").toMutableList()
+        for (i in tokens.indices) {
+            val t = tokens[i]
+            if (t.length >= 4) {
+                tokens[i] = all.filter { it.length > t.length && it.endsWith(t) }.singleOrNull() ?: t
+            }
+        }
+        val last = tokens.last()
+        if (last.length <= 3) {
+            tokens[tokens.lastIndex] = context.filter { it.length > last.length && it.startsWith(last) }.singleOrNull() ?: last
+        }
+        return tokens.joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
     }
 
     private fun nameWords(s: String): String? {
@@ -196,12 +225,23 @@ object LabelParser {
         val i = lines.indexOfFirst { sigStart.containsMatchIn(it) }
         if (i < 0) return ""
         val out = mutableListOf(lines[i])
+        var end = i + 1
         for (line in lines.drop(i + 1).take(2)) {
             if (sigStop.containsMatchIn(line)) break
             out += line
+            end++
         }
+        // Later photos may carry a clean copy of what the first garbled. Only evidence is added; the fail-safes in
+        // frequency() and mealRelation() still turn any conflict into "not determined".
+        out += lines.drop(end).filter { !sigStop.containsMatchIn(it) && sigEvidence.containsMatchIn(it) }
         return out.joinToString(" ")
     }
+
+    private val sigEvidence = Regex(
+        "\\b(?:with|before|after)\\s+(?:a\\s+)?(?:meals?|eating|food|breakfast|lunch|dinner|supper)\\b|empty stomach|" +
+            "\\bdaily\\b|\\btwice\\b|\\bonce\\b|every day|times a day|\\b(?:qd|bid|tid|qid)\\b|\\bweekly\\b|every other day",
+        RegexOption.IGNORE_CASE,
+    )
 
     // ---- quantity and fill date ---------------------------------------------------------------
 

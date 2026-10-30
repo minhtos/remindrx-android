@@ -329,4 +329,97 @@ class LabelParserTest {
         val draft = EntryDraft.fromLabel(LabelParser.parse("FAKEMET 5 MG\nTake 1 tablet at bedtime"), anchors)
         assertEquals(listOf(anchors.bedtime), draft.times)
     }
+
+    // ---- round 2: multi-photo fragments (sanitized real-device OCR, identifiers replaced) ----
+
+    private val twoPhotoFixture = """
+        Walmart
+        Pharmacy
+        40 NO
+        HOUSIOKT
+        Rx*0000000
+        DOE, JOHN
+        345 MAIN ST, SPRINGFIELD,
+        4S
+        TAKE 1 CAPSULE:
+        DAILY VWVITH FOO)
+        DOXYCYCLINE MO
+        Substituted for Doi
+        QTY 28 Discard #
+        DANG, JACQUELN
+        No Refills - Dr. Ms
+        DO NOT FLUSH UNUSED MEDIC
+        DN NORTIWE S FREWAY
+        MINH
+        N VLLE, IASNN
+        ICAPSULE BY N MOUTH
+        WITH FOOD
+        CYCLINE MONO 100MG &
+        euted for DOXYCYCLINEL
+        S Discard After 08/28/203
+        JACQUELYN
+    """.trimIndent()
+
+    @Test
+    fun twoPhotoFixtureReadsEveryField() {
+        val p = LabelParser.parse(twoPhotoFixture)
+        assertEquals("Doxycycline Mono", p.name)
+        assertEquals("100 mg", p.strength)
+        assertEquals(FrequencyKind.ONCE_DAILY, p.frequency)
+        assertEquals("1 capsule", p.doseText)
+        assertEquals(MealRelation.WITH_FOOD, p.mealRelation)
+        assertEquals(28, p.quantity)
+        assertNull(p.fillDate)
+    }
+
+    @Test
+    fun suffixRepairNeedsACorroboratingFullerWord() {
+        assertEquals("Doxycycline", LabelParser.parse("CYCLINE 100 MG\nDOXYCYCLINE HYCLATE").name)
+        assertEquals("Cycline", LabelParser.parse("CYCLINE 100 MG\nTAKE 1 CAPSULE DAILY").name)
+    }
+
+    @Test
+    fun ambiguousSuffixCandidatesAreNotRepaired() {
+        assertEquals("Cycline", LabelParser.parse("CYCLINE 100 MG\nDOXYCYCLINE\nMINOCYCLINE").name)
+    }
+
+    @Test
+    fun prefixRepairUsesNameContextLinesOnly() {
+        assertEquals("Fakeine Mono", LabelParser.parse("FAKEINE MO 100 MG\nFAKEINE MONO 100 MG").name)
+        assertEquals("Fakeine Mono", LabelParser.parse("FAKEINE MO 100 MG\nSubstituted for MONO").name)
+    }
+
+    @Test
+    fun prefixRepairIgnoresSigLines() {
+        val p = LabelParser.parse("FAKEINE MO 100 MG\nTAKE 1 CAPSULE BY MOUTH DAILY")
+        assertEquals("Fakeine Mo", p.name)
+    }
+
+    @Test
+    fun nothingToRepairKeepsTodaysName() {
+        assertEquals("Fakemet Hcl", LabelParser.parse("FAKEMET HCL 500 MG TABLET\nTAKE 1 TABLET DAILY").name)
+    }
+
+    @Test
+    fun laterCleanMealLineWidensTheSig() {
+        val p = LabelParser.parse("FAKEMET 10 MG\nTAKE 1 TABLET DAILY\nQTY 30\nJUNK\nMORE JUNK\nWITH FOOD")
+        assertEquals(MealRelation.WITH_FOOD, p.mealRelation)
+        assertEquals(FrequencyKind.ONCE_DAILY, p.frequency)
+    }
+
+    @Test
+    fun widenedSigStillFailsSafeOnConflicts() {
+        val meal = LabelParser.parse("FAKEMET 10 MG\nTAKE 1 TABLET DAILY WITH FOOD\nQTY 30\nJUNK\nMORE JUNK\nBEFORE MEALS")
+        assertEquals(MealRelation.NONE, meal.mealRelation)
+        val count = LabelParser.parse("FAKEMET 10 MG\nTAKE 1 TABLET TWICE DAILY\nQTY 30\nJUNK\nMORE JUNK\nTHREE TIMES A DAY")
+        assertNull(count.frequency)
+        val prn = LabelParser.parse("FAKEMET 10 MG\nTAKE 1 TABLET DAILY\nQTY 30\nJUNK\nMORE JUNK\nAS NEEDED DAILY")
+        assertNull(prn.frequency)
+    }
+
+    @Test
+    fun widenedSigSkipsStopLines() {
+        val p = LabelParser.parse("FAKEMET 10 MG\nTAKE 1 TABLET\nJUNK\nJUNK\nDiscard daily after 2026")
+        assertNull(p.frequency)
+    }
 }
