@@ -1,0 +1,283 @@
+package com.minhtos.remindrx.domain
+
+enum class MatchConfidence { CONFIDENT, NONE }
+
+enum class MatchSource { NDC_ANCHOR, VOTE }
+
+/**
+ * Outcome of [DrugMatcher.match]. [entry] is set only when [confidence] is CONFIDENT and is always an entry of the
+ * bundled list: the matcher never invents a name. [leader] is the best-scoring candidate even when not confident.
+ * [formAmbiguous]: the winning drug exists in several form classes (capsule and tablet) and nothing said which.
+ */
+data class DrugMatch(
+    val confidence: MatchConfidence,
+    val entry: DrugEntry? = null,
+    val source: MatchSource? = null,
+    val voteShare: Double = 0.0,
+    val margin: Double = 0.0,
+    /** The winner's aggregate fragment score (0..1): how well the whole cloud explains it. */
+    val score: Double = 0.0,
+    val runnerUp: DrugEntry? = null,
+    val leader: DrugEntry? = null,
+    val formAmbiguous: Boolean = false,
+) {
+    companion object { val NONE = DrugMatch(MatchConfidence.NONE) }
+}
+
+/**
+ * Closed-vocabulary drug identification. Every OCR fragment that looks like a drug name votes for its best
+ * (name, strength) identity in the bundled list; a winner needs a clear weight share and a clear score margin.
+ * Pure Kotlin. Salt words (monohydrate, hyclate...) count as full tokens, so "MONO" cannot crown a hyclate entry.
+ */
+class DrugMatcher(private val db: DrugDatabase) {
+    /** One OCR frame or the panorama read: its fragments share [weight] equally. */
+    class Source(val fragments: List<String>, val weight: Double = 1.0)
+
+    private class Prepared(val dbIndex: Int, val entry: DrugEntry, val tokens: List<String>, val brands: List<List<String>>, val identity: String)
+
+    private val prepared: List<Prepared> = db.entries.withIndex().mapNotNull { (i, e) ->
+        val t = tokens(e.name)
+        if (t.isEmpty()) null else Prepared(i, e, t, e.brands.map(::tokens).filter { it.isNotEmpty() }, t.joinToString(" ") + "|" + e.strength + e.unit)
+    }
+    private val preparedIndex: Map<Int, Int> = HashMap<Int, Int>().also { m -> prepared.forEachIndexed { i, p -> m[p.dbIndex] = i } }
+
+    /**
+     * @param sources frame reads (weight 1) and the panorama read (weight [PANORAMA_WEIGHT]).
+     * @param strength the parsed strength ("100 mg") when known; restricts candidates to entries with that value+unit.
+     * @param formHint "capsule" / "tablet" / any form word when known (parsed form or dose unit); favours that form class.
+     * @param ndcTexts raw OCR texts searched for a product NDC present in the list.
+     */
+    fun match(sources: List<Source>, strength: String? = null, formHint: String? = null, ndcTexts: List<String> = emptyList()): DrugMatch {
+        val wanted = strength?.let(::parseStrength)
+        val hint = formHint?.takeIf { it.isNotBlank() }?.let { DrugEntry.formClassOf(it) }
+        val ndcIdx = ndcHits(ndcTexts)
+        var pool: List<Int> = prepared.indices.toList()
+        if (ndcIdx.isNotEmpty()) {
+            val identities = ndcIdx.map { prepared[it].identity }.distinct()
+            if (identities.size == 1) {
+                val best = pickEntry(ndcIdx, hint)
+                return DrugMatch(
+                    MatchConfidence.CONFIDENT, best.entry, MatchSource.NDC_ANCHOR, voteShare = 1.0, margin = 1.0, score = 1.0,
+                    leader = best.entry, formAmbiguous = best.ambiguous,
+                )
+            }
+            pool = ndcIdx
+        }
+        if (wanted != null) {
+            val pruned = pool.filter { prepared[it].entry.let { e -> e.unit == wanted.second && Math.abs(e.strength - wanted.first) < 1e-6 } }
+            // An NDC pool with no entry of the parsed strength keeps the pool: the strength may be what is wrong.
+            if (pruned.isNotEmpty() || ndcIdx.isEmpty()) pool = pruned
+        }
+        return vote(sources, pool, hint)
+    }
+
+    /** Convenience: each fragment is its own weight-1 source. */
+    fun matchFragments(fragments: List<String>, strength: String? = null, formHint: String? = null, ndcTexts: List<String> = emptyList()) =
+        match(fragments.map { Source(listOf(it)) }, strength, formHint, ndcTexts)
+
+    private class Pick(val entry: DrugEntry, val ambiguous: Boolean)
+
+    private fun pickEntry(indices: List<Int>, hint: String?): Pick {
+        val entries = indices.map { prepared[it].entry }
+        val classes = entries.map { it.formClass }.distinct()
+        val pool = if (hint != null && hint in classes) entries.filter { it.formClass == hint } else entries
+        // Plain forms ("capsule", "tablet") before modified ones; then the most-marketed.
+        val best = pool.minWith(compareBy({ it.form.length }, { -it.ndcs.size }))
+        return Pick(best, hint == null && classes.size > 1)
+    }
+
+    // ---- voting -------------------------------------------------------------------------------
+
+    private fun vote(sources: List<Source>, pool: List<Int>, hint: String?): DrugMatch {
+        if (pool.isEmpty()) return DrugMatch.NONE
+        val cache = HashMap<String, Map<String, Scored>>()
+        val voteWeight = HashMap<String, Double>()
+        val aggregate = HashMap<String, Double>()
+        var cast = 0.0
+        var allWeight = 0.0
+        for (source in sources) {
+            val frags = source.fragments.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+                .filter { tokens(it).isNotEmpty() }
+            if (frags.isEmpty()) continue
+            val w = source.weight / frags.size
+            for (f in frags) {
+                val scores = cache.getOrPut(f) { scoreFragment(f, pool, hint) }
+                allWeight += w
+                scores.forEach { (id, s) -> aggregate[id] = (aggregate[id] ?: 0.0) + w * s.score }
+                val top = scores.values.maxWithOrNull(compareBy({ it.score }, { it.identity })) ?: continue
+                if (top.score < MIN_VOTE_SCORE) continue
+                val v = w * top.score
+                voteWeight[top.identity] = (voteWeight[top.identity] ?: 0.0) + v
+                cast += v
+            }
+        }
+        if (cast <= 0.0 || allWeight <= 0.0) return DrugMatch.NONE
+        val winner = voteWeight.maxWithOrNull(compareBy({ it.value }, { it.key }))!!.key
+        val share = voteWeight.getValue(winner) / cast
+        val aggWinner = aggregate.getValue(winner) / allWeight
+        val rival = aggregate.filterKeys { it != winner }.maxWithOrNull(compareBy({ it.value }, { it.key }))
+        val aggRival = (rival?.value ?: 0.0) / allWeight
+        val margin = aggWinner - aggRival
+        val pick = pickEntry(identityEntries(winner, pool), hint)
+        val runnerUp = rival?.let { r -> pickEntry(identityEntries(r.key, pool), hint).entry }
+        val confident = share >= MIN_SHARE && margin >= MIN_MARGIN && aggWinner >= MIN_AGGREGATE
+        return DrugMatch(
+            confidence = if (confident) MatchConfidence.CONFIDENT else MatchConfidence.NONE,
+            entry = if (confident) pick.entry else null,
+            source = if (confident) MatchSource.VOTE else null,
+            voteShare = share, margin = margin, score = aggWinner, runnerUp = runnerUp, leader = pick.entry, formAmbiguous = confident && pick.ambiguous,
+        )
+    }
+
+    private fun identityEntries(identity: String, pool: List<Int>) = pool.filter { prepared[it].identity == identity }
+
+    private class Scored(val identity: String, val score: Double)
+
+    /** Best score per identity (top few only) for one fragment over the candidate pool. */
+    private fun scoreFragment(fragment: String, pool: List<Int>, hint: String?): Map<String, Scored> {
+        val f = tokens(fragment)
+        val byIdentity = HashMap<String, Double>()
+        for (i in pool) {
+            val p = prepared[i]
+            var s = nameScore(f, p.tokens)
+            for (b in p.brands) s = maxOf(s, BRAND_DISCOUNT * nameScore(f, b))
+            if (hint != null && p.entry.formClass != hint) s *= FORM_MISMATCH_FACTOR
+            if (s > 0.0 && s > (byIdentity[p.identity] ?: 0.0)) byIdentity[p.identity] = s
+        }
+        return byIdentity.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
+            .take(KEEP_PER_FRAGMENT).associate { it.key to Scored(it.key, it.value) }
+    }
+
+    /** Token-level fuzzy match of fragment tokens [f] against entry tokens [e]; 0..1. */
+    private fun nameScore(f: List<String>, e: List<String>): Double {
+        val fragSim = f.map { ft -> e.maxOf { tokenSim(ft, it) } }
+        val entSim = e.map { et -> f.maxOf { tokenSim(it, et) } }
+        var s = FRAGMENT_WEIGHT * fragSim.average() + (1 - FRAGMENT_WEIGHT) * entSim.average()
+        // A salt word in the fragment that matches nothing in an entry that has a (different) salt: contradiction.
+        val entryHasSalt = e.any { it in SALTS }
+        if (entryHasSalt) {
+            val contradictions = f.indices.count { fragSim[it] == 0.0 && isSaltLike(f[it]) }
+            s -= SALT_CONTRADICTION * contradictions
+        }
+        return s.coerceAtLeast(0.0)
+    }
+
+    companion object {
+        /** A fragment must score at least this against its best candidate to cast a vote. */
+        const val MIN_VOTE_SCORE = 0.5
+        /** Winner's share of the cast vote weight. */
+        const val MIN_SHARE = 0.55
+        /** Winner's aggregate score must beat the runner-up's by this much. */
+        const val MIN_MARGIN = 0.08
+        /** Winner's aggregate score over all fragment weight (a lone "MON" scores 0.56, the real clouds 0.69-0.82). */
+        const val MIN_AGGREGATE = 0.6
+        /** The panorama read counts as this many frames. */
+        const val PANORAMA_WEIGHT = 2.0
+
+        private const val FRAGMENT_WEIGHT = 0.55
+        private const val BRAND_DISCOUNT = 0.8
+        private const val FORM_MISMATCH_FACTOR = 0.8
+        private const val SALT_CONTRADICTION = 0.15
+        private const val KEEP_PER_FRAGMENT = 8
+        private const val JW_FLOOR = 0.88
+
+        private val STOP = setOf(
+            "tablet", "tablets", "tab", "tabs", "capsule", "capsules", "cap", "caps", "usp", "oral", "and", "the", "for", "take", "mouth",
+            "with", "food", "daily", "twice", "once", "each", "film", "coated", "extended", "release", "delayed", "chewable", "softgel",
+            "softgels", "pill", "pills", "per", "every", "day", "qty", "solution", "suspension", "syrup", "substituted", "for",
+        )
+        private val SYNONYMS = mapOf("hcl" to "hydrochloride", "hci" to "hydrochloride", "hbr" to "hydrobromide")
+        val SALTS = setOf(
+            "monohydrate", "dihydrate", "trihydrate", "hemihydrate", "anhydrous", "hyclate", "hydrochloride", "hydrobromide", "sodium",
+            "potassium", "calcium", "magnesium", "sulfate", "besylate", "maleate", "succinate", "tartrate", "mesylate", "citrate",
+            "phosphate", "acetate", "bromide", "fumarate", "axetil", "proxetil", "medoxomil", "disodium", "nitrate", "mononitrate",
+        )
+
+        private fun isSaltLike(t: String) = t.length >= 3 && SALTS.any { it.startsWith(t) }
+
+        /** Lower-case letter tokens of 3+ letters, minus form/instruction words and units; OCR "HCl" spellings unified. */
+        fun tokens(text: String): List<String> =
+            text.lowercase().replace(Regex("[^a-z]+"), " ").trim().split(' ')
+                .map { SYNONYMS[it] ?: it }
+                .filter { it.length >= 3 && it !in STOP && it != "mcg" }
+
+        fun tokenSim(f: String, e: String): Double {
+            if (f == e) return 1.0
+            if (f.length >= 4 || (f.length == 3 && e in SALTS)) {
+                if (e.startsWith(f)) return 0.55 + 0.35 * minOf(1.0, f.length / 6.0)
+            }
+            if (f.length >= 5 && e.length > f.length && e.contains(f)) return 0.7 + 0.3 * f.length / e.length
+            val jw = jaroWinkler(f, e)
+            return if (jw >= JW_FLOOR) jw else 0.0
+        }
+
+        /** "100 mg" / "0.5mg" -> (100.0, "mg"); null when it is not a clean strength. */
+        fun parseStrength(s: String): Pair<Double, String>? {
+            val m = Regex("^\\s*(\\d+(?:\\.\\d+)?)\\s*(mcg|mg|ml|g|iu|units?)\\s*$", RegexOption.IGNORE_CASE).find(s) ?: return null
+            val unit = m.groupValues[2].lowercase().let { if (it == "unit") "units" else it }
+            return m.groupValues[1].toDouble() to unit
+        }
+
+        /** Candidate name fragments of one OCR text: the parsed name, lines with a strength token, and "substituted for" lines. */
+        fun fragmentsOf(text: String, parsedName: String = ""): List<String> {
+            val lines = LabelParser.supportingLines(text).nameStrength +
+                text.lines().map { it.trim() }.filter { it.contains("substituted", ignoreCase = true) }
+            return (listOf(parsedName) + lines).filter { it.isNotBlank() }.distinct()
+        }
+
+        /** Form word from the dose text or any text ("1 capsule", "100MG CAP"); null when none is present. */
+        fun formHintOf(vararg texts: String): String? {
+            val joined = texts.joinToString(" ").lowercase()
+            return when {
+                Regex("\\bcapsules?\\b|\\bcaps?\\b|\\bsoftgels?\\b").containsMatchIn(joined) -> "capsule"
+                Regex("\\btablets?\\b|\\btabs?\\b").containsMatchIn(joined) -> "tablet"
+                else -> null
+            }
+        }
+
+        private val ndcHyphen = Regex("(?<![\\d-])(\\d{4,5})[-\\u2013](\\d{3,4})(?:[-\\u2013]\\d{1,2})?(?!\\d)")
+        private val ndcPlain = Regex("\\bNDC\\s*[:#]?\\s*(\\d{10,11})\\b", RegexOption.IGNORE_CASE)
+
+        /** Product-NDC digit strings (labeler+product) that the texts could be printing. */
+        fun ndcKeys(text: String): Set<String> = buildSet {
+            ndcHyphen.findAll(text).forEach { add(it.groupValues[1] + it.groupValues[2]) }
+            ndcPlain.findAll(text).forEach { m ->
+                val d = m.groupValues[1]
+                add(d.take(8)); add(d.take(9))
+            }
+        }
+
+        private fun jaroWinkler(a: String, b: String): Double {
+            if (a == b) return 1.0
+            if (a.isEmpty() || b.isEmpty()) return 0.0
+            val window = maxOf(maxOf(a.length, b.length) / 2 - 1, 0)
+            val aMatch = BooleanArray(a.length)
+            val bMatch = BooleanArray(b.length)
+            var matches = 0
+            for (i in a.indices) {
+                for (j in maxOf(0, i - window)..minOf(b.length - 1, i + window)) {
+                    if (!bMatch[j] && a[i] == b[j]) { aMatch[i] = true; bMatch[j] = true; matches++; break }
+                }
+            }
+            if (matches == 0) return 0.0
+            var t = 0
+            var k = 0
+            for (i in a.indices) {
+                if (!aMatch[i]) continue
+                while (!bMatch[k]) k++
+                if (a[i] != b[k]) t++
+                k++
+            }
+            val m = matches.toDouble()
+            val jaro = (m / a.length + m / b.length + (m - t / 2.0) / m) / 3
+            var prefix = 0
+            while (prefix < minOf(4, minOf(a.length, b.length)) && a[prefix] == b[prefix]) prefix++
+            return jaro + prefix * 0.1 * (1 - jaro)
+        }
+    }
+
+    private fun ndcHits(texts: List<String>): List<Int> {
+        val keys = texts.flatMap { ndcKeys(it) }.toSet()
+        return keys.flatMap { db.byNdc[it].orEmpty() }.mapNotNull { preparedIndex[it] }.distinct()
+    }
+}
