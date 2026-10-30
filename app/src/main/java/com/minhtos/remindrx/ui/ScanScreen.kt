@@ -7,21 +7,28 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
@@ -45,10 +52,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.minhtos.remindrx.domain.LabelText
 import com.minhtos.remindrx.ui.theme.Tokens
 import java.io.File
 import kotlin.coroutines.resume
@@ -65,10 +74,11 @@ sealed interface ScanState {
 /**
  * First step of adding a medication: take a photo, pick one from the gallery, or skip to manual entry.
  * The camera permission is requested here, when the patient taps "Take a photo"; refusing it leaves the
- * gallery and manual entry fully usable.
+ * gallery and manual entry fully usable. Up to [LabelText.MAX_PHOTOS] photos of one label are collected
+ * before "Read the label", because labels wrap around the bottle.
  */
 @Composable
-fun ScanStep(state: ScanState, onImage: (Uri) -> Unit, onManual: () -> Unit, onCancel: () -> Unit) {
+fun ScanStep(state: ScanState, photoCount: Int, onImage: (Uri) -> Unit, onRead: () -> Unit, onManual: () -> Unit, onCancel: () -> Unit) {
     val context = LocalContext.current
     var cameraOn by remember { mutableStateOf(false) }
     var cameraDenied by remember { mutableStateOf(false) }
@@ -98,7 +108,8 @@ fun ScanStep(state: ScanState, onImage: (Uri) -> Unit, onManual: () -> Unit, onC
         Text("Add medication", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
         Text(
             "Scan the pharmacy label to fill in the form for you. The photo is read on this phone and never leaves it. " +
-                "You check and confirm everything before any reminder is set.",
+                "You check and confirm everything before any reminder is set. " +
+                "If the text wraps around the bottle, add a photo after turning the bottle a little.",
             style = MaterialTheme.typography.bodyLarge,
         )
 
@@ -118,23 +129,37 @@ fun ScanStep(state: ScanState, onImage: (Uri) -> Unit, onManual: () -> Unit, onC
         }
 
         val busy = state == ScanState.Reading
-        Button(
-            onClick = {
+        if (photoCount > 0) {
+            Text(
+                if (photoCount == 1) "1 photo added" else "$photoCount photos added",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Button(onClick = onRead, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) {
+                Text("Read the label")
+            }
+        }
+        if (photoCount < LabelText.MAX_PHOTOS) {
+            val takePhoto = {
                 cameraFailed = false
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                     cameraOn = true
                 } else {
                     permission.launch(Manifest.permission.CAMERA)
                 }
-            },
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget),
-        ) { Text("Take a photo of the label") }
-        OutlinedButton(
-            onClick = { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget),
-        ) { Text("Choose an existing photo") }
+            }
+            val wide = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)
+            if (photoCount > 0) {
+                OutlinedButton(onClick = takePhoto, enabled = !busy, modifier = wide) { Text("Add another photo of this label") }
+            } else {
+                Button(onClick = takePhoto, enabled = !busy, modifier = wide) { Text("Take a photo of the label") }
+            }
+            OutlinedButton(
+                onClick = { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget),
+            ) { Text("Choose an existing photo" + if (photoCount > 0) " of this label" else "") }
+        }
         OutlinedButton(onClick = onManual, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) {
             Text("Enter it myself")
         }
@@ -147,8 +172,16 @@ fun ScanStep(state: ScanState, onImage: (Uri) -> Unit, onManual: () -> Unit, onC
 private fun CameraCapture(onCaptured: (Uri) -> Unit, onCancel: () -> Unit, onFailed: () -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val previewView = remember { PreviewView(context) }
-    val imageCapture = remember { ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build() }
+    val previewView = remember { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FIT_CENTER } }
+    // One 4:3 ratio for preview and capture, so what the patient sees is what gets captured and read.
+    val resolution = remember {
+        ResolutionSelector.Builder()
+            .setAspectRatioStrategy(AspectRatioStrategy(AspectRatio.RATIO_4_3, AspectRatioStrategy.FALLBACK_RULE_AUTO))
+            .build()
+    }
+    val imageCapture = remember {
+        ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).setResolutionSelector(resolution).build()
+    }
     var provider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
 
     LaunchedEffect(Unit) {
@@ -160,7 +193,7 @@ private fun CameraCapture(onCaptured: (Uri) -> Unit, onCancel: () -> Unit, onFai
                     ContextCompat.getMainExecutor(context),
                 )
             }
-            val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
+            val preview = Preview.Builder().setResolutionSelector(resolution).build().also { it.surfaceProvider = previewView.surfaceProvider }
             p.unbindAll()
             p.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
             provider = p
@@ -172,6 +205,7 @@ private fun CameraCapture(onCaptured: (Uri) -> Unit, onCancel: () -> Unit, onFai
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+        FramingGuide(modifier = Modifier.align(Alignment.Center))
         Column(
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(Tokens.GapLarge),
             verticalArrangement = Arrangement.spacedBy(Tokens.Gap),
@@ -192,6 +226,24 @@ private fun CameraCapture(onCaptured: (Uri) -> Unit, onCancel: () -> Unit, onFai
             ) { Text("Take photo") }
             Button(onClick = onCancel, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text("Back") }
         }
+    }
+}
+
+/** Outline plus one line of guidance, drawn over the preview. Compose only; it does not change what is captured. */
+@Composable
+private fun FramingGuide(modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.fillMaxWidth(0.9f).padding(bottom = Tokens.MinTouchTarget * 3),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Tokens.Gap),
+    ) {
+        Text(
+            "Fit the whole label inside the frame",
+            style = MaterialTheme.typography.titleMedium,
+            color = Color.White,
+            modifier = Modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(Tokens.Gap)).padding(horizontal = Tokens.GapLarge, vertical = Tokens.Gap),
+        )
+        Box(modifier = Modifier.fillMaxWidth().aspectRatio(3f / 4f).border(Tokens.Gap / 2, Color.White, RoundedCornerShape(Tokens.GapLarge)))
     }
 }
 

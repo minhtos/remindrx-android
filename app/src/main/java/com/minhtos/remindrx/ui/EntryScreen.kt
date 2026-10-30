@@ -44,6 +44,7 @@ import com.minhtos.remindrx.domain.EntryDraft
 import com.minhtos.remindrx.domain.FrequencyKind
 import com.minhtos.remindrx.domain.LabelField
 import com.minhtos.remindrx.domain.LabelParser
+import com.minhtos.remindrx.domain.LabelText
 import com.minhtos.remindrx.domain.MealRelation
 import com.minhtos.remindrx.domain.MedicationInfo
 import com.minhtos.remindrx.domain.StartDay
@@ -93,21 +94,44 @@ class EntryViewModel(private val graph: Graph, private val editingMedicationId: 
 
     fun skipScan() { _scanning.value = false }
 
-    fun readImage(context: Context, image: Uri) {
-        if (_scanState.value == ScanState.Reading) return
+    /** Photos collected for this label so far (camera photos are cache files, deleted once read or discarded). */
+    private val _photos = MutableStateFlow<List<Uri>>(emptyList())
+    val photos: StateFlow<List<Uri>> = _photos.asStateFlow()
+
+    fun addPhoto(image: Uri) {
+        if (_scanState.value == ScanState.Reading || _photos.value.size >= LabelText.MAX_PHOTOS) {
+            deleteIfCache(image)
+            return
+        }
+        _scanState.value = ScanState.Idle
+        _photos.update { it + image }
+    }
+
+    private fun deleteIfCache(image: Uri) {
+        if (image.scheme == "file") image.path?.let { File(it).delete() }
+    }
+
+    override fun onCleared() {
+        _photos.value.forEach(::deleteIfCache)
+    }
+
+    fun readPhotos(context: Context) {
+        val images = _photos.value
+        if (_scanState.value == ScanState.Reading || images.isEmpty()) return
         _scanState.value = ScanState.Reading
         viewModelScope.launch {
-            val text = try {
-                LabelOcr.read(context, image)
+            val texts = try {
+                images.map { LabelOcr.read(context, it) }
             } catch (e: Exception) {
                 null
             } finally {
-                // Camera photos live only in the app cache; drop them as soon as they are read.
-                if (image.scheme == "file") image.path?.let { File(it).delete() }
+                images.forEach(::deleteIfCache)
+                _photos.value = emptyList()
             }
+            val text = texts?.let(LabelText::combine)
             when {
-                text == null -> _scanState.value = ScanState.Failed("The photo could not be read. Try another photo, or enter the medication yourself.")
-                text.isBlank() -> _scanState.value = ScanState.Failed("No text was found in that photo. Try a clearer, well-lit photo of the label, or enter it yourself.")
+                text == null -> _scanState.value = ScanState.Failed("The photos could not be read. Try again, or enter the medication yourself.")
+                text.isBlank() -> _scanState.value = ScanState.Failed("No text was found in those photos. Try a clearer, well-lit photo of the label, or enter it yourself.")
                 else -> {
                     _ocrText.value = text
                     _draft.value = EntryDraft.fromLabel(LabelParser.parse(text), anchors)
@@ -140,6 +164,7 @@ fun EntryScreen(medicationId: Long?, startWithScan: Boolean, onDone: () -> Unit,
     val draft by vm.draft.collectAsStateWithLifecycle()
     val scanning by vm.scanning.collectAsStateWithLifecycle()
     val scanState by vm.scanState.collectAsStateWithLifecycle()
+    val photos by vm.photos.collectAsStateWithLifecycle()
     val ocrText by vm.ocrText.collectAsStateWithLifecycle()
     val confirming by vm.confirming.collectAsStateWithLifecycle()
     val saving by vm.saving.collectAsStateWithLifecycle()
@@ -150,7 +175,7 @@ fun EntryScreen(medicationId: Long?, startWithScan: Boolean, onDone: () -> Unit,
     BackHandler(enabled = confirming) { vm.backToEdit() }
 
     if (scanning) {
-        ScanStep(state = scanState, onImage = { vm.readImage(context.applicationContext, it) }, onManual = vm::skipScan, onCancel = onCancel)
+        ScanStep(state = scanState, photoCount = photos.size, onImage = vm::addPhoto, onRead = { vm.readPhotos(context.applicationContext) }, onManual = vm::skipScan, onCancel = onCancel)
     } else if (confirming) {
         ConfirmStep(
             draft = draft,
