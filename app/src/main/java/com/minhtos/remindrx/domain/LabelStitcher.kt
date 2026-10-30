@@ -51,8 +51,12 @@ data class StitchConfig(
     val maxDxFraction: Double = 0.35,
     val searchDxFraction: Double = 0.40,
     val maxDyFraction: Double = 0.05,
-    /** Mean absolute horizontal gradient (0..255 scale) a frame needs to count as sharp. */
-    val sharpnessFloor: Double = 3.0,
+    /** Before the baseline exists only total mush (mean absolute horizontal gradient, 0..255 scale) is rejected. */
+    val preBaselineFloor: Double = 0.3,
+    /** The session sharpness baseline is the median score of this many evaluated frames, then frozen. */
+    val baselineFrames: Int = 5,
+    /** After the baseline exists, a frame scoring below this fraction of it is rejected as blur. */
+    val relativeSharpness: Double = 0.5,
     val wrapMinWidthFactor: Double = 1.25,
     val wrapRegionFraction: Double = 0.35,
     /** A wrap match must overlap at least this fraction of the frame width. */
@@ -87,6 +91,11 @@ class LabelStitcher(private val config: StitchConfig = StitchConfig()) {
     var rejectedGate = 0; private set
     var rejectedBlur = 0; private set
 
+    private val earlyScores = ArrayList<Double>()
+
+    /** Frozen session sharpness baseline; null until [StitchConfig.baselineFrames] frames have been evaluated. */
+    var baseline: Double? = null; private set
+
     private var frameW = 0
     private var frameH = 0
     private var anchor: Gray? = null
@@ -112,7 +121,17 @@ class LabelStitcher(private val config: StitchConfig = StitchConfig()) {
         if (frameW == 0) { frameW = frame.width; frameH = frame.height }
         require(frame.width == frameW && frame.height == frameH) { "frame size changed" }
 
-        if (sharpness(frame) < config.sharpnessFloor) { rejectedBlur++; return FrameOutcome.REJECTED_BLUR }
+        val sharp = sharpness(frame)
+        val base = baseline
+        if (base == null) {
+            if (sharp < config.preBaselineFloor) { rejectedBlur++; return FrameOutcome.REJECTED_BLUR }
+            // Every frame that clears the mush floor is evaluated, whatever the later gates decide.
+            earlyScores.add(sharp)
+            if (earlyScores.size >= config.baselineFrames) baseline = earlyScores.sorted()[earlyScores.size / 2]
+        } else if (sharp < config.relativeSharpness * base) {
+            rejectedBlur++
+            return FrameOutcome.REJECTED_BLUR
+        }
 
         val ref = anchor
         if (ref == null) {

@@ -1,6 +1,7 @@
 package com.minhtos.remindrx.domain
 
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -136,19 +137,104 @@ class LabelStitcherTest {
         assertEquals(FrameOutcome.ACCEPTED, st.offer(slice(src, 50 + 80), 1100)) // 33%
     }
 
+    /** Squash contrast around mid-gray: sharpness scales by [k], mimicking a low-texture, downscaled real frame. */
+    private fun flatten(g: Gray, k: Double) =
+        Gray(g.width, g.height, IntArray(g.pixels.size) { (128 + (g.pixels[it] - 128) * k).roundToInt() })
+
+    private fun lowSlice(s: Int, dy: Int = 0) = flatten(slice(src, s, dy = dy), 0.10)
+
+    /** [n] sharp frames at 50 px/frame: enough to freeze the baseline (K = 5) with room to spare. */
+    private fun warmedUp(n: Int = 6, frame: (Int) -> Gray = { slice(src, it) }): LabelStitcher {
+        val st = LabelStitcher()
+        repeat(n) { st.offer(frame(it * 50), it * 150L) }
+        return st
+    }
+
     @Test fun rejectsBlurredSliceAndAcceptsSharpOne() {
-        val sharp = slice(src, 100)
-        val blurred = boxBlur(slice(src, 100), 5)
+        val sharp = slice(src, 300)
+        val blurred = boxBlur(slice(src, 300), 5)
         val sharpScore = LabelStitcher.sharpness(sharp)
         val blurScore = LabelStitcher.sharpness(blurred)
-        println("sharpness: sharp=$sharpScore blurred(11x11 box)=$blurScore floor=${StitchConfig().sharpnessFloor}")
-        assertTrue(sharpScore > StitchConfig().sharpnessFloor * 3)
-        assertTrue(blurScore < StitchConfig().sharpnessFloor)
-        val st = stitcherAfter(0, 50)
+        println("sharpness: sharp=$sharpScore blurred(11x11 box)=$blurScore")
+        assertTrue(blurScore < StitchConfig().relativeSharpness * sharpScore)
+        val st = warmedUp()
+        assertEquals(6, st.accepted)
         assertEquals(FrameOutcome.REJECTED_BLUR, st.offer(blurred, 1000))
         assertEquals(1, st.rejectedBlur)
-        assertEquals(2, st.accepted)
+        assertEquals(6, st.accepted)
         assertEquals(FrameOutcome.ACCEPTED, st.offer(sharp, 1100)) // same region, sharp this time
+    }
+
+    @Test fun lowGradientSharpFramesStitchFully() {
+        // Device failure: real frames scored far under the old absolute 3.0 floor and starved the stitcher.
+        val scores = (0 until 5).map { LabelStitcher.sharpness(lowSlice(it * 200)) }
+        println("low-gradient sharp scores: $scores")
+        assertTrue("scores $scores", scores.all { it in 0.8..1.6 })
+        val jitter = Lcg(5)
+        val st = LabelStitcher()
+        var s = 0
+        var t = 0L
+        var frames = 0
+        while (st.state == StitchState.COLLECTING && frames < 200) {
+            st.offer(lowSlice(s, dy = jitter.range(5) - 2), t)
+            s += 30 + jitter.range(45)
+            t += 166
+            frames++
+        }
+        println("low-gradient rotation: state=${st.state} frames=$frames accepted=${st.accepted} rejBlur=${st.rejectedBlur} baseline=${st.baseline}")
+        assertEquals(StitchState.COMPLETE, st.state)
+        assertEquals(0, st.rejectedBlur)
+        assertTrue("width ${st.width}", abs(st.width - lw) <= 8)
+    }
+
+    @Test fun blurredFrameInsideLowGradientSequenceIsRejected() {
+        val st = warmedUp { lowSlice(it) }
+        val base = st.baseline!!
+        assertTrue("baseline $base", base in 0.8..1.6)
+        val blurred = boxBlur(lowSlice(300), 5)
+        val blurScore = LabelStitcher.sharpness(blurred)
+        println("low-gradient baseline=$base blurred=$blurScore")
+        assertTrue(blurScore < 0.5 * base)
+        val accepted = st.accepted
+        assertEquals(FrameOutcome.REJECTED_BLUR, st.offer(blurred, 1000))
+        assertEquals(1, st.rejectedBlur)
+        assertEquals(accepted, st.accepted)
+        assertEquals(FrameOutcome.ACCEPTED, st.offer(lowSlice(300), 1100))
+    }
+
+    @Test fun mushNeverSeedsBeforeBaseline() {
+        val st = LabelStitcher()
+        val flat = Gray(frameW, frameH, IntArray(frameW * frameH) { 127 })
+        assertEquals(FrameOutcome.REJECTED_BLUR, st.offer(flat, 0))
+        assertEquals(1, st.rejectedBlur)
+        assertEquals(0, st.accepted)
+        assertEquals(null, st.baseline)
+        assertEquals(FrameOutcome.ACCEPTED, st.offer(slice(src, 0), 100)) // a real frame can still seed
+    }
+
+    @Test fun baselineFreezesAfterKFrames() {
+        val st = LabelStitcher()
+        repeat(4) { st.offer(slice(src, it * 50), it * 150L) }
+        assertEquals(null, st.baseline)
+        st.offer(slice(src, 200), 600)
+        val frozen = st.baseline!!
+        // Later frames, sharper or not, must not move it.
+        repeat(5) { st.offer(flatten(slice(src, 250 + it * 50), 0.7), 700L + it * 150) }
+        assertEquals(frozen, st.baseline!!, 0.0)
+    }
+
+    @Test fun mostlyBlurrySequenceSeedsLowBaselineAndStillStitches() {
+        // Mediocre frames seed the baseline; the gate then tracks that session rather than starving it.
+        val st = warmedUp(8) { boxBlur(slice(src, it), 3) }
+        val base = st.baseline!!
+        val sharpScore = LabelStitcher.sharpness(slice(src, 0))
+        println("mostly-blurry: baseline=$base sharp=$sharpScore accepted=${st.accepted} rejBlur=${st.rejectedBlur}")
+        assertTrue(base < 0.5 * sharpScore)
+        assertEquals(8, st.accepted)
+        assertEquals(0, st.rejectedBlur)
+        // A sharper frame is never rejected as blur; a frame much blurrier than the session is.
+        assertEquals(FrameOutcome.ACCEPTED, st.offer(slice(src, 400), 2000))
+        assertEquals(FrameOutcome.REJECTED_BLUR, st.offer(boxBlur(slice(src, 450), 9), 2100))
     }
 
     @Test fun rejectsUnrelatedSlice() {
@@ -156,7 +242,7 @@ class LabelStitcherTest {
         val st = stitcherAfter(0, 50)
         val scores = (0 until 8).map { i ->
             val g = slice(other, i * 150)
-            assertTrue(LabelStitcher.sharpness(g) > StitchConfig().sharpnessFloor)
+            assertTrue(LabelStitcher.sharpness(g) > StitchConfig().preBaselineFloor)
             LabelStitcher.search(slice(src, 50), g, -96, 96, 8, 0.5)!!.score
         }
         println("unrelated-slice best NCC over 8 slices: max=${scores.max()} (threshold ${StitchConfig().correlationThreshold})")
