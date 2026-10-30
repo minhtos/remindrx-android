@@ -7,6 +7,16 @@ import java.time.Month
 enum class TimeHint { MORNING, EVENING, BEDTIME }
 
 /**
+ * How much of the frequency the label text actually said. Additive evidence for the scan merger; it never changes
+ * which [FrequencyKind] the parser returns.
+ * - [EXPLICIT_COUNT]: a count or schedule ("twice daily", "2 times daily", "once daily", TID/QID, weekly...).
+ * - [ANCHORED_DAILY]: a bare "daily" (or "every morning") plus one singular anchor (morning/evening/bedtime).
+ * - [BARE_DAILY]: "daily" and nothing else; a dropped "twice" would look exactly like this.
+ * - [NONE]: no frequency read.
+ */
+enum class FrequencyEvidence { NONE, BARE_DAILY, ANCHORED_DAILY, EXPLICIT_COUNT }
+
+/**
  * Prefill read from OCR text. Every field is a suggestion: the patient confirms or corrects all of it.
  * [frequency] is null whenever the label is unreadable or says something the app does not schedule
  * (as needed, hourly intervals, five times a day, tapers...). It is never defaulted.
@@ -17,6 +27,8 @@ data class ParsedLabel(
     /** "1 tablet", "2 tablets", "1/2 tablet"; blank when missing or ambiguous (OCR noise, ranges). */
     val doseText: String = "",
     val frequency: FrequencyKind? = null,
+    /** NONE whenever [frequency] is null. */
+    val frequencyEvidence: FrequencyEvidence = FrequencyEvidence.NONE,
     val mealRelation: MealRelation = MealRelation.NONE,
     val timeHint: TimeHint? = null,
     val quantity: Int? = null,
@@ -36,13 +48,15 @@ object LabelParser {
 
         val (name, strength) = nameAndStrength(lines)
         val frequency = frequency(sig)
+        val timeHint = if (frequency == FrequencyKind.ONCE_DAILY) timeHint(sig) else null
         return ParsedLabel(
             name = name,
             strength = strength,
             doseText = doseText(sig),
             frequency = frequency,
+            frequencyEvidence = frequencyEvidence(sig, frequency, timeHint),
             mealRelation = mealRelation(sig),
-            timeHint = if (frequency == FrequencyKind.ONCE_DAILY) timeHint(sig) else null,
+            timeHint = timeHint,
             quantity = quantity(ocrText),
             fillDate = fillDate(lines),
         )
@@ -87,6 +101,15 @@ object LabelParser {
             return FrequencyKind.ONCE_DAILY
         }
         return null
+    }
+
+    /** Classifies the evidence behind a non-null [frequency]; a null frequency is always NONE. */
+    fun frequencyEvidence(sig: String, frequency: FrequencyKind?, timeHint: TimeHint?): FrequencyEvidence {
+        if (frequency == null) return FrequencyEvidence.NONE
+        if (frequency != FrequencyKind.ONCE_DAILY) return FrequencyEvidence.EXPLICIT_COUNT
+        // "once daily", "1 time a day", QD: the count itself was said.
+        if (has("\\bonce\\b|\\bone time\\b|\\b1\\s*(?:time|x)\\b|\\bqd\\b", sig)) return FrequencyEvidence.EXPLICIT_COUNT
+        return if (timeHint != null) FrequencyEvidence.ANCHORED_DAILY else FrequencyEvidence.BARE_DAILY
     }
 
     private enum class Schedule(val kind: FrequencyKind?) { ONCE_WEEKLY(FrequencyKind.ONCE_WEEKLY), EVERY_OTHER_DAY(FrequencyKind.EVERY_OTHER_DAY), UNSUPPORTED(null) }
@@ -201,6 +224,21 @@ object LabelParser {
             out += line
         }
         return out.joinToString(" ")
+    }
+
+    /** The OCR lines each field group was read from, for the confirm screen's evidence view. */
+    data class SupportingLines(val nameStrength: List<String>, val directions: List<String>, val quantity: List<String>) {
+        companion object { val EMPTY = SupportingLines(emptyList(), emptyList(), emptyList()) }
+    }
+
+    fun supportingLines(ocrText: String): SupportingLines {
+        val lines = ocrText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val nameStrength = lines.filter { !skip.containsMatchIn(it) && strengthToken.containsMatchIn(it) }
+        val directions = lines.indexOfFirst { sigStart.containsMatchIn(it) }.let { i ->
+            if (i < 0) emptyList() else listOf(lines[i]) + lines.drop(i + 1).take(2).takeWhile { !sigStop.containsMatchIn(it) }
+        }
+        val quantity = lines.filter { Regex("\\b(?:qty|quantity|dispensed?)\\b", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        return SupportingLines(nameStrength, directions, quantity)
     }
 
     // ---- quantity and fill date ---------------------------------------------------------------
