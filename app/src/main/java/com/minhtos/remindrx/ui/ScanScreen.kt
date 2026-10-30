@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.minhtos.remindrx.domain.ConsensusResult
 import com.minhtos.remindrx.ui.theme.Tokens
 import java.io.File
 import kotlin.coroutines.resume
@@ -68,19 +69,36 @@ sealed interface ScanState {
  * gallery and manual entry fully usable.
  */
 @Composable
-fun ScanStep(state: ScanState, onImage: (Uri) -> Unit, onManual: () -> Unit, onCancel: () -> Unit) {
+fun ScanStep(
+    state: ScanState,
+    onImage: (Uri) -> Unit,
+    onLive: (ConsensusResult) -> Unit,
+    onManual: () -> Unit,
+    onCancel: () -> Unit,
+) {
     val context = LocalContext.current
     var cameraOn by remember { mutableStateOf(false) }
+    var liveOn by remember { mutableStateOf(false) }
+    var wantLive by remember { mutableStateOf(false) }
     var cameraDenied by remember { mutableStateOf(false) }
     var cameraFailed by remember { mutableStateOf(false) }
 
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let(onImage) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         cameraDenied = !granted
-        cameraOn = granted
+        if (wantLive) liveOn = granted else cameraOn = granted
     }
 
     BackHandler(enabled = cameraOn) { cameraOn = false }
+
+    if (liveOn) {
+        LiveScan(
+            onDone = { liveOn = false; onLive(it) },
+            onCancel = { liveOn = false },
+            onFailed = { liveOn = false; cameraFailed = true },
+        )
+        return
+    }
 
     if (cameraOn) {
         CameraCapture(
@@ -121,6 +139,7 @@ fun ScanStep(state: ScanState, onImage: (Uri) -> Unit, onManual: () -> Unit, onC
         Button(
             onClick = {
                 cameraFailed = false
+                wantLive = false
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                     cameraOn = true
                 } else {
@@ -130,6 +149,19 @@ fun ScanStep(state: ScanState, onImage: (Uri) -> Unit, onManual: () -> Unit, onC
             enabled = !busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget),
         ) { Text("Take a photo of the label") }
+        Button(
+            onClick = {
+                cameraFailed = false
+                wantLive = true
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    liveOn = true
+                } else {
+                    permission.launch(Manifest.permission.CAMERA)
+                }
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget),
+        ) { Text("Live scan — rotate the bottle") }
         OutlinedButton(
             onClick = { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
             enabled = !busy,

@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.minhtos.remindrx.Graph
+import com.minhtos.remindrx.domain.ConsensusResult
 import com.minhtos.remindrx.domain.Directions
 import com.minhtos.remindrx.domain.EntryDraft
 import com.minhtos.remindrx.domain.FrequencyKind
@@ -118,6 +119,15 @@ class EntryViewModel(private val graph: Graph, private val editingMedicationId: 
         }
     }
 
+    /** Live scan finished: same prefill-only hand-off as a photo; the patient still reviews and confirms. */
+    fun useConsensus(result: ConsensusResult) {
+        val text = result.bestFrameText ?: return
+        _ocrText.value = text
+        _draft.value = EntryDraft.fromLabel(result.parsed, anchors)
+        _scanState.value = ScanState.Idle
+        _scanning.value = false
+    }
+
     fun update(change: (EntryDraft) -> EntryDraft) = _draft.update(change)
     fun review() { if (_draft.value.canContinue) _confirming.value = true }
     fun backToEdit() { _confirming.value = false }
@@ -150,7 +160,7 @@ fun EntryScreen(medicationId: Long?, startWithScan: Boolean, onDone: () -> Unit,
     BackHandler(enabled = confirming) { vm.backToEdit() }
 
     if (scanning) {
-        ScanStep(state = scanState, onImage = { vm.readImage(context.applicationContext, it) }, onManual = vm::skipScan, onCancel = onCancel)
+        ScanStep(state = scanState, onImage = { vm.readImage(context.applicationContext, it) }, onLive = vm::useConsensus, onManual = vm::skipScan, onCancel = onCancel)
     } else if (confirming) {
         ConfirmStep(
             draft = draft,

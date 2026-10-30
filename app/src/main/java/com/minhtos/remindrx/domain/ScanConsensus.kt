@@ -1,0 +1,120 @@
+package com.minhtos.remindrx.domain
+
+import java.time.LocalDate
+
+/** The parsed fields that vote across streamed frames. */
+enum class ConsensusField { NAME, STRENGTH, DOSE_TEXT, FREQUENCY, MEAL_RELATION, QUANTITY, FILL_DATE, TIME_HINT }
+
+/** Winner's standing for one field: [votes] of [frames] accepted frames. Zero votes = no winner yet. */
+data class FieldVote(val votes: Int, val frames: Int, val stable: Boolean)
+
+data class ConsensusResult(
+    val parsed: ParsedLabel,
+    val fields: Map<ConsensusField, FieldVote>,
+    val acceptedFrames: Int,
+    /** Full OCR text of the accepted frame that agreed with the consensus on the most fields. */
+    val bestFrameText: String?,
+) {
+    fun vote(field: ConsensusField): FieldVote = fields.getValue(field)
+
+    /** Every core field has a winner that held for the whole stability window. */
+    val coreStable: Boolean get() = CORE.all { vote(it).stable }
+
+    companion object {
+        val CORE = listOf(ConsensusField.NAME, ConsensusField.STRENGTH, ConsensusField.FREQUENCY, ConsensusField.DOSE_TEXT)
+    }
+}
+
+/**
+ * Per-field mode voting over the parses of successive accepted OCR frames. Pure Kotlin, not thread-safe.
+ * Null/blank values and a NONE meal relation are "no evidence" and never vote. Ties go to the tied value
+ * seen most recently. It only combines what [LabelParser] produced, so it never invents a value.
+ */
+class ScanConsensus(private val stabilityWindow: Int = STABILITY_WINDOW) {
+    private class Frame(val text: String, val parsed: ParsedLabel)
+
+    private val frames = mutableListOf<Frame>()
+    private val streaks = mutableMapOf<ConsensusField, Pair<Any?, Int>>()
+    private var best: Frame? = null
+
+    val acceptedFrames: Int get() = frames.size
+
+    /** Adds one accepted frame. The caller drops blank-text frames; [parsed] defaults to the unchanged parser. */
+    fun add(text: String, parsed: ParsedLabel = LabelParser.parse(text)) {
+        frames += Frame(text, parsed)
+        ConsensusField.entries.forEach { field ->
+            val key = winner(field)?.first
+            val (prev, n) = streaks[field] ?: (null to 0)
+            streaks[field] = key to if (n > 0 && key == prev) n + 1 else 1
+        }
+        best = pickBest()
+    }
+
+    fun result(): ConsensusResult {
+        val winners = ConsensusField.entries.associateWith { winner(it) }
+        fun <T> win(f: ConsensusField): T? {
+            @Suppress("UNCHECKED_CAST")
+            return winners.getValue(f)?.first as T?
+        }
+        val parsed = ParsedLabel(
+            name = surfaceName(winners.getValue(ConsensusField.NAME)?.first as String?),
+            strength = win<String>(ConsensusField.STRENGTH).orEmpty(),
+            doseText = win<String>(ConsensusField.DOSE_TEXT).orEmpty(),
+            frequency = win(ConsensusField.FREQUENCY),
+            mealRelation = win<MealRelation>(ConsensusField.MEAL_RELATION) ?: MealRelation.NONE,
+            timeHint = win(ConsensusField.TIME_HINT),
+            quantity = win(ConsensusField.QUANTITY),
+            fillDate = win<LocalDate>(ConsensusField.FILL_DATE),
+        )
+        val fields = ConsensusField.entries.associateWith { f ->
+            val w = winners.getValue(f)
+            FieldVote(w?.second ?: 0, frames.size, w != null && (streaks[f]?.second ?: 0) >= stabilityWindow)
+        }
+        return ConsensusResult(parsed, fields, frames.size, best?.text)
+    }
+
+    /** The field's vote key for one frame: null when the frame offers no evidence. */
+    private fun key(field: ConsensusField, p: ParsedLabel): Any? = when (field) {
+        ConsensusField.NAME -> p.name.normalizeName().ifEmpty { null }
+        ConsensusField.STRENGTH -> p.strength.trim().ifEmpty { null }
+        ConsensusField.DOSE_TEXT -> p.doseText.trim().ifEmpty { null }
+        ConsensusField.FREQUENCY -> p.frequency
+        ConsensusField.MEAL_RELATION -> p.mealRelation.takeIf { it != MealRelation.NONE }
+        ConsensusField.QUANTITY -> p.quantity
+        ConsensusField.FILL_DATE -> p.fillDate
+        ConsensusField.TIME_HINT -> p.timeHint
+    }
+
+    /** Winning key and its vote count; ties go to the key whose latest occurrence is most recent. */
+    private fun winner(field: ConsensusField): Pair<Any, Int>? {
+        val counts = HashMap<Any, Int>()
+        val last = HashMap<Any, Int>()
+        frames.forEachIndexed { i, f ->
+            key(field, f.parsed)?.let { counts[it] = (counts[it] ?: 0) + 1; last[it] = i }
+        }
+        val top = counts.maxWithOrNull(compareBy({ it.value }, { last.getValue(it.key) })) ?: return null
+        return top.key to top.value
+    }
+
+    /** Most frequent original spelling of the winning normalized name; ties to the most recent. */
+    private fun surfaceName(normalized: String?): String {
+        if (normalized == null) return ""
+        val forms = frames.map { it.parsed.name.trim() }.filter { it.normalizeName() == normalized }
+        val counts = forms.groupingBy { it }.eachCount()
+        return counts.maxWithOrNull(compareBy({ it.value }, { forms.lastIndexOf(it.key) }))?.key.orEmpty()
+    }
+
+    private fun pickBest(): Frame? {
+        val winners = ConsensusField.entries.associateWith { winner(it)?.first }
+        // maxByOrNull returns the first maximum, so scan newest-first to break ties toward the latest frame.
+        return frames.asReversed().maxByOrNull { f ->
+            ConsensusField.entries.count { field -> winners.getValue(field)?.let { it == key(field, f.parsed) } == true }
+        }
+    }
+
+    private fun String.normalizeName() = trim().lowercase().replace(Regex("\\s+"), " ")
+
+    companion object {
+        const val STABILITY_WINDOW = 10
+    }
+}
