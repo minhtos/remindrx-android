@@ -347,14 +347,15 @@ object LabelParser {
 
     /**
      * The "#100" quantity convention: a #<int> (1..1000) counts only on the drug-name line (a line holding a strength),
-     * the line directly above or below it, or a "Disp" line. Furniture lines (phone, date, Rx/Qty, pharmacy) and address
+     * the line directly above or below it, a "Disp" line, or the line directly above or below a Disp line. Furniture lines (phone, date, Rx/Qty, pharmacy) and address
      * lines never qualify; neither does a hyphenated pair ("#10-3296"), a # inside a longer chain, or an Rx-governed #
      * (the prescription number). Two different qualifying values are ambiguous and read as nothing. Returns (value, line index).
      */
     internal fun hashQuantity(lines: List<String>): Pair<Int, Int>? {
         val nameLines = lines.indices.filter { !skip.containsMatchIn(lines[it]) && !NameZoneExtractor.isFurniture(lines[it]) && strengthToken.containsMatchIn(lines[it]) }
-        val near = nameLines.flatMap { listOf(it - 1, it, it + 1) }.toSet()
-        val found = lines.indices.filter { i -> i in near || dispLine.containsMatchIn(lines[i]) }
+        val dispLines = lines.indices.filter { dispLine.containsMatchIn(lines[it]) }
+        val near = (nameLines + dispLines).flatMap { listOf(it - 1, it, it + 1) }.toSet()
+        val found = lines.indices.filter { i -> i in near }
             .filter { i -> !NameZoneExtractor.isFurniture(lines[i]) && !addressLine.containsMatchIn(lines[i]) }
             .flatMap { i ->
                 val rx = rxNumber.findAll(lines[i]).map { it.range }.toList()
