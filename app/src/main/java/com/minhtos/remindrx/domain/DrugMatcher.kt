@@ -122,6 +122,7 @@ class DrugMatcher(private val db: DrugDatabase) {
      */
     private fun vote(sources: List<Source>, pool: List<Int>, hint: String?, labelStrength: List<StrengthComponent>?, fromNdc: Boolean): DrugMatch {
         if (pool.isEmpty()) return DrugMatch.NONE
+        val unconstrained = pool.associateWith { false }
         val cache = HashMap<String, Map<String, Scored>>()
         val voteWeight = HashMap<String, Double>()
         val aggregate = HashMap<String, Double>()
@@ -134,7 +135,7 @@ class DrugMatcher(private val db: DrugDatabase) {
             val w = source.weight / frags.size
             for (f in frags) {
                 val wanted = source.strengths[f.lowercase()]?.let(::parseComponents) ?: labelStrength
-                val fits = if (wanted == null) pool.associateWith { false } else withStrength(pool, wanted).let { if (it.isEmpty() && fromNdc) pool.associateWith { false } else it }
+                val fits = (wanted?.let { withStrength(pool, it) } ?: unconstrained).ifEmpty { if (fromNdc) unconstrained else emptyMap() }
                 if (fits.isEmpty()) continue
                 val scores = cache.getOrPut("$f|$wanted") { scoreFragment(f, fits, hint) }
                 allWeight += w
