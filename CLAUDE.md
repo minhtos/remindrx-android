@@ -41,6 +41,11 @@ Plan of record: `PLAN.md`. Portfolio artifact; no monetization.
 - `scripts/supplement_overlay.json` is hand-curated (Prenatal Vitamins, Multivitamin; NOT NDC data) and merged by the
   generator; provenance must keep the NDC-derived / overlay split. A `k: []` entry is strength-unconstrained for the
   matcher. Additions are Minh's call, one justification each. The generator uses `.work/ndc-cache/ndctext.zip` when present.
+- 2026-10-31 parser guards (Minh): quantity comes ONLY from an anchor (QTY / Quantity / Disp + a standalone integer, or the
+  `#<int>` zone convention); an anchored digit run followed by `/` or `-` is the first fragment of a date ("Disp:04/21/26",
+  "Disp:09/030") and is skipped; no anchor = null, never a bare number. A fill date is never after today (`parse(text, today)`
+  seam): future candidates are skipped in both the labelled and unlabelled passes (the Discard After date can sit on a
+  different OCR line than its words).
 
 ## Traps
 - Format: trap -> cost -> correct move. Add an entry whenever an incident

@@ -44,7 +44,7 @@ data class ParsedLabel(
  * Out of scope on purpose: special-timing rules, PRN interpretation, refills.
  */
 object LabelParser {
-    fun parse(ocrText: String): ParsedLabel {
+    fun parse(ocrText: String, today: LocalDate = LocalDate.now()): ParsedLabel {
         val lines = ocrText.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val instructions = instructions(lines)
         val sig = normalize(instructions.ifEmpty { ocrText })
@@ -63,7 +63,7 @@ object LabelParser {
             mealRelation = mealRelation(sig),
             timeHint = timeHint,
             quantity = quantity(ocrText, lines),
-            fillDate = fillDate(lines),
+            fillDate = fillDate(lines, today),
         )
     }
 
@@ -309,14 +309,18 @@ object LabelParser {
     // ---- quantity and fill date ---------------------------------------------------------------
 
     /**
-     * "Qty 30", "QTY: 30", "Quantity: 30", "Disp: 30". A digit run glued to a letter ("3O") is OCR noise and reads as nothing.
-     * Only when no explicit form is present does the pharmacy "#100" convention apply ([hashQuantity]).
+     * Quantity comes only from an anchor: "Qty 30", "QTY: 30", "Quantity: 30", "Disp: 30" followed by a whole standalone
+     * integer, or the pharmacy "#100" convention ([hashQuantity]). A date-shaped token is never a count: digits followed by
+     * '/' or '-' ("Disp:04/21/26", "Disp:09/030") are the first fragment of a date and are skipped. Phone, ZIP and Rx numbers
+     * never qualify. No anchor yielding a value reads as null ("not read"), never a bare number. A digit run glued to a
+     * letter ("3O") is OCR noise and reads as nothing. A future date is likewise never a fill date ([fillDate]).
      */
     private fun quantity(text: String, lines: List<String>): Int? =
-        explicitQuantity.find(text.replace('\n', ' '))?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+        explicitQuantity.findAll(text.replace('\n', ' ')).firstNotNullOfOrNull { it.groupValues[1].toIntOrNull()?.takeIf { n -> n > 0 } }
             ?: hashQuantity(lines)?.first
 
-    private val explicitQuantity = Regex("\\b(?:qty|quantity|disp(?:ense[ds]?)?)\\b\\s*[:#.]?\\s*(\\d{1,4})\\b", RegexOption.IGNORE_CASE)
+    // The (?![/-]) lookahead rejects the first fragment of a date-shaped token ("Disp:04/21/26", "Disp:09/030", "04-21-26").
+    private val explicitQuantity = Regex("\\b(?:qty|quantity|disp(?:ense[ds]?)?)\\b\\s*[:#.]?\\s*(\\d{1,4})\\b(?![/-])", RegexOption.IGNORE_CASE)
 
     /**
      * Days-supply lattice for the ambiguous "#" shorthand: any count up to 30, 100, or a multiple of 30 up to 360.
@@ -365,25 +369,28 @@ object LabelParser {
     private val monthNames = Month.entries.associateBy { it.name.take(3).lowercase() }
     private const val MONTH = "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?"
 
-    private fun fillDate(lines: List<String>): LocalDate? {
+    /** The first candidate date not after [today]: a future date (e.g. a discard-after date) is never a fill date. */
+    private fun fillDate(lines: List<String>, today: LocalDate): LocalDate? {
         val flat = lines.filter { !notFillDate.containsMatchIn(it) }.joinToString("  ")
         val labelled = Regex("\\b(?:date\\s+filled|filled(?:\\s+on)?|fill\\s+date|dispensed\\s+on|date)\\s*[:\\-]?\\s*", RegexOption.IGNORE_CASE)
-        for (m in labelled.findAll(flat)) date(flat.substring(m.range.last + 1).take(24), anchored = true)?.let { return it }
-        return date(flat, anchored = false)
+        for (m in labelled.findAll(flat)) {
+            dates(flat.substring(m.range.last + 1).take(24), anchored = true).firstOrNull { !it.isAfter(today) }?.let { return it }
+        }
+        return dates(flat, anchored = false).firstOrNull { !it.isAfter(today) }
     }
 
-    /** US month-first numeric dates, ISO dates, and "Sep 15, 2026" / "15 Sep 2026". Invalid dates read as nothing. */
-    private fun date(s: String, anchored: Boolean): LocalDate? {
+    /** US month-first numeric dates, ISO dates, and "Sep 15, 2026" / "15 Sep 2026": every valid match. Invalid dates read as nothing. */
+    private fun dates(s: String, anchored: Boolean): List<LocalDate> {
         val a = if (anchored) "^" else "\\b"
-        Regex("$a(\\d{4})-(\\d{1,2})-(\\d{1,2})\\b").find(s)?.let { return ymd(it.groupValues[1], it.groupValues[2], it.groupValues[3]) }
-        Regex("$a(\\d{1,2})/(\\d{1,2})/(\\d{4}|\\d{2})\\b").find(s)?.let { return ymd(it.groupValues[3], it.groupValues[1], it.groupValues[2]) }
-        Regex("$a$MONTH\\s+(\\d{1,2}),?\\s+(\\d{4})\\b", RegexOption.IGNORE_CASE).find(s)?.let {
-            return ymd(it.groupValues[3], monthNames[it.groupValues[1].lowercase()]?.value?.toString() ?: return null, it.groupValues[2])
+        val iso = Regex("$a(\\d{4})-(\\d{1,2})-(\\d{1,2})\\b").findAll(s).mapNotNull { ymd(it.groupValues[1], it.groupValues[2], it.groupValues[3]) }
+        val us = Regex("$a(\\d{1,2})/(\\d{1,2})/(\\d{4}|\\d{2})\\b").findAll(s).mapNotNull { ymd(it.groupValues[3], it.groupValues[1], it.groupValues[2]) }
+        val monthFirst = Regex("$a$MONTH\\s+(\\d{1,2}),?\\s+(\\d{4})\\b", RegexOption.IGNORE_CASE).findAll(s).mapNotNull {
+            ymd(it.groupValues[3], monthNames[it.groupValues[1].lowercase()]?.value?.toString() ?: return@mapNotNull null, it.groupValues[2])
         }
-        Regex("$a(\\d{1,2})[\\s-]+$MONTH[\\s,-]+(\\d{4})\\b", RegexOption.IGNORE_CASE).find(s)?.let {
-            return ymd(it.groupValues[3], monthNames[it.groupValues[2].lowercase()]?.value?.toString() ?: return null, it.groupValues[1])
+        val dayFirst = Regex("$a(\\d{1,2})[\\s-]+$MONTH[\\s,-]+(\\d{4})\\b", RegexOption.IGNORE_CASE).findAll(s).mapNotNull {
+            ymd(it.groupValues[3], monthNames[it.groupValues[2].lowercase()]?.value?.toString() ?: return@mapNotNull null, it.groupValues[1])
         }
-        return null
+        return (iso + us + monthFirst + dayFirst).toList()
     }
 
     private fun ymd(year: String, month: String, day: String): LocalDate? {

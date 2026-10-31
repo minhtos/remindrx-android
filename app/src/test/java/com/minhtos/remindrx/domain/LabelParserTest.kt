@@ -298,6 +298,78 @@ class LabelParserTest {
         assertNull(LabelParser.parse("DATE FILLED: 02/30/2026").fillDate)
     }
 
+    // ---- date-shape and future-date guards (2026-10-31, real-device Kelsey label) ----
+
+    private val today = LocalDate.of(2026, 10, 31)
+    private val kelseyPartial = """
+        KelseyPharmacy
+        N
+        CAROLINE
+        RX#: 0355306 -42
+        Your Pharmacists for L
+        PATIENT NAME
+        04/21/27
+        TAKE ONE TABLET BY
+        DAY STARTING AT 36 WE
+        VALACYCLOVIR HCL 500MG TABS
+        Color:BLUE Shape:0BLONG Imp1F
+        Discard After:
+        No refills left. Please call ahead
+        UTION: Federal law prohibits the transf of ha dg
+        Disp:04/21/26
+    """.trimIndent()
+
+    @Test
+    fun kelseyPartialReadsNoQuantityAndPastFillDate() {
+        val p = LabelParser.parse(kelseyPartial, today)
+        assertNull(p.quantity)
+        assertEquals(LocalDate.of(2026, 4, 21), p.fillDate)
+    }
+
+    @Test
+    fun kelseyFullReadsHashQuantity() {
+        // "#100" sits in the name zone (directly below the strength line): hashQuantity's zone rule is unchanged.
+        val full = kelseyPartial.replace("TABS\n", "TABS\n#100\n") +
+            "\n10701 VINTAGE PRESERVE PKWY, HOUSTON TX 77070\nPHONE: (713) 442-1579"
+        val p = LabelParser.parse(full, today)
+        assertEquals(100, p.quantity)
+        assertEquals(LocalDate.of(2026, 4, 21), p.fillDate)
+    }
+
+    @Test
+    fun dispDateFragmentNeverBeatsHash() {
+        val p = LabelParser.parse("DRUGNAME 10 MG\n#100\nDisp:09/030\nDiscard\n09/15/2027", today)
+        assertEquals(100, p.quantity)
+        assertNull(p.fillDate)
+    }
+
+    @Test
+    fun dispDateShapesAreNotCounts() {
+        assertNull(LabelParser.parse("DRUGNAME 10 MG\nDisp:04/21/26", today).quantity)
+        assertNull(LabelParser.parse("DRUGNAME 10 MG\nDisp:09/030", today).quantity)
+        assertNull(LabelParser.parse("DRUGNAME 10 MG\nDisp:04-21-26", today).quantity)
+    }
+
+    @Test
+    fun standaloneAnchoredIntegersStillRead() {
+        assertEquals(28, LabelParser.parse("DRUGNAME 10 MG\nQTY 28", today).quantity)
+        assertEquals(30, LabelParser.parse("DRUGNAME 10 MG\nQTY: 30", today).quantity)
+        assertEquals(30, LabelParser.parse("DRUGNAME 10 MG\nDisp: 30", today).quantity)
+        assertFalse(LabelParser.quantityNeedsLook(47, listOf("Qty 47")))
+        assertTrue(LabelParser.quantityNeedsLook(47, listOf("Disp:47/21/26")))
+    }
+
+    @Test
+    fun rxNumberIsNotQuantity() {
+        assertNull(LabelParser.parse("RX#: 0355306 -42", today).quantity)
+    }
+
+    @Test
+    fun onlyFutureDateIsNotFillDate() {
+        assertNull(LabelParser.parse("DRUGNAME 10 MG\n04/21/27", today).fillDate)
+        assertNull(LabelParser.parse("DRUGNAME 10 MG\nFilled: 04/21/27", today).fillDate)
+    }
+
     // ---- invariant (d): prefill is marked as from the label and changes nothing by itself ----
 
     @Test
