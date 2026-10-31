@@ -80,6 +80,68 @@ class HashQuantityTest {
         assertNull(qty("LISINOPRIL 10MG\nQty 3O"))
     }
 
+    // ---- label decoys: hyphenated pairs and the Rx number ----------------------------------------
+
+    @Test fun `a hyphenated pair near the name line is a store number and never a quantity`() {
+        assertNull(qty("LISINOPRIL 10MG TAB\n#10-3296\n$sig"))
+        assertNull(qty("LISINOPRIL 10MG TAB\n10-3296\n$sig"))
+        assertNull(qty("LISINOPRIL 10MG TAB #10-3296\n$sig"))
+        assertNull(qty("LISINOPRIL 10MG TAB\nSTORE 10-3296 #100-AB\n$sig"))
+    }
+
+    @Test fun `a hash inside a longer hyphen or slash chain is rejected`() {
+        assertNull(qty("LISINOPRIL 10MG TAB\nAB-#100\n$sig"))
+        assertNull(qty("LISINOPRIL 10MG TAB\n12/#100\n$sig"))
+    }
+
+    @Test fun `an Rx-governed hash is the prescription number and never a quantity`() {
+        assertNull(qty("LISINOPRIL 10MG TAB\nRx# 1234567 - 26\n$sig"))
+        assertNull(qty("LISINOPRIL 10MG TAB\nRx#1234567-26\n$sig"))
+        assertNull(qty("LISINOPRIL 10MG TAB\nDisp Rx: #1234\n$sig"))
+        assertNull(qty("LISINOPRIL 10MG TAB\nDisp RX # 4821 - 05\n$sig"))
+    }
+
+    @Test fun `a real hash quantity survives an Rx number on another line`() {
+        assertEquals(90, qty("LISINOPRIL 10MG TAB #90\nRx# 1234567 - 26\n$sig"))
+    }
+
+    // ---- days-supply lattice ----------------------------------------------------------------
+
+    private fun merged(text: String) = LiveSession(RealDrugs.matcher).also { it.frames(List(4) { text }) }.done(null).quantity
+
+    @Test fun `on-lattice hash quantities merge as normal scanned values`() {
+        for (n in listOf(1, 10, 30, 60, 90, 100, 120, 180, 270, 360)) {
+            val q = merged("LISINOPRIL 10MG TAB #$n\n$sig")
+            assertEquals(n, q.value, "#$n")
+            assertEquals(FieldStatus.CLEAN, q.status, "#$n")
+            assertNull(q.flag, "#$n")
+        }
+    }
+
+    @Test fun `an off-lattice hash quantity is accepted but needs a closer look`() {
+        for (n in listOf(31, 47, 133, 250, 1000)) {
+            val q = merged("LISINOPRIL 10MG TAB #$n\n$sig")
+            assertEquals(n, q.value, "#$n")
+            assertEquals(FieldFlag.NEEDS_CLOSER_LOOK, q.flag, "#$n")
+            assertEquals(FieldStatus.FLAGGED, q.status, "#$n")
+        }
+    }
+
+    @Test fun `an off-lattice quantity on a Disp hash line is still the shorthand and flagged`() {
+        val q = merged("LISINOPRIL 10MG TAB\n$sig\nFILL NOTE\nOTHER\nDisp: #47")
+        assertEquals(47, q.value)
+        assertEquals(FieldFlag.NEEDS_CLOSER_LOOK, q.flag)
+    }
+
+    @Test fun `an explicit QTY or Disp value is never lattice-flagged`() {
+        for (text in listOf("LISINOPRIL 10MG TAB\nQTY 47\n$sig", "LISINOPRIL 10MG TAB\nDisp: 47\n$sig", "LISINOPRIL 10MG TAB #47\nQuantity: 47\n$sig")) {
+            val q = merged(text)
+            assertEquals(47, q.value, text)
+            assertEquals(FieldStatus.CLEAN, q.status, text)
+            assertNull(q.flag, text)
+        }
+    }
+
     @Test fun `supporting lines show the hash line when it was the source`() {
         val s = LabelParser.supportingLines("L VITAMINS 28-0.8MG TABS\n#100\n$sig")
         assertEquals(listOf("#100"), s.quantity)

@@ -6,16 +6,12 @@ import org.junit.Test
  * Device bottle #2 (Kelsey Pharmacy, 2026-10-30), sanitized: prenatal vitamins "28-0.8 mg" read frequency, amount and form
  * but the name fell back to a "Vitamins" fragment, a strength component was dropped, and "#100" quantity came home empty.
  *
- * The shipped asset holds no prenatal vitamins (the NDC Directory files them under "unapproved drug other", which the
- * generator excludes; no 28 mg / 0.8 mg product exists there), so these tests run against the real asset PLUS one
- * synthetic Prenatal Vitamins [28 mg, 0.8 mg] entry. They prove the pipeline; they do not prove the asset covers the bottle.
+ * The NDC Directory cannot supply this product (prenatals sit under "unapproved drug other"), so the shipped asset carries
+ * it from the hand-curated supplement overlay (scripts/supplement_overlay.json, NOT NDC data). These tests run against the
+ * SHIPPED asset with no injected entries: they prove the bottle is covered.
  */
 class Bottle2RegressionTest {
-    private val prenatal = DrugEntry(
-        "Prenatal Vitamins", emptyList(), 28.0, "mg", "tablet", listOf("99999001"),
-        listOf(StrengthComponent(28.0, "mg"), StrengthComponent(0.8, "mg")),
-    )
-    private val matcher by lazy { DrugMatcher(DrugDatabase(RealDrugs.db.entries + prenatal)) }
+    private val matcher get() = RealDrugs.matcher
 
     private val sig = "TAKE ONE TABLET BY MOUTH ONCE DAILY"
     private val fragmentFrames = listOf(
@@ -52,6 +48,28 @@ class Bottle2RegressionTest {
         val m = matcher.matchFragments(listOf("VITAMINS", "L VITAMINS"))
         println("BOTTLE2 vitamins-only no strength: ${m.confidence} leader=${m.leader?.name} score=${"%.3f".format(m.score)} margin=${"%.3f".format(m.margin)}")
         assertEquals(MatchConfidence.NONE, m.confidence)
+    }
+
+    @Test fun `a VITAMINS-only cloud crowns nothing even with the overlay's vitamin entries present`() {
+        // The word alone is shared by many names (Vitamin D, B complex, the overlay's synonyms): no strength, no crown.
+        val m = matcher.matchFragments(listOf("VITAMINS", "L VITAMINS", "VITAMINS TABS", "VITAMINS"))
+        println("BOTTLE2 vitamins-only cloud: ${m.confidence} leader=${m.leader?.name} score=${"%.3f".format(m.score)} margin=${"%.3f".format(m.margin)}")
+        assertEquals(MatchConfidence.NONE, m.confidence)
+    }
+
+    @Test fun `the real-asset bottle 2 aggregate is reported and the prenatal entry carries both components`() {
+        val s = session(fragmentFrames)
+        val snap = s.locks.state().snapshot
+        println("BOTTLE2 real-asset snapshot: ${snap?.entry?.label} confident=${snap?.confident} agg=${"%.3f".format(snap?.aggregate ?: -1.0)}")
+        assertEquals("Prenatal Vitamins 28-0.8 mg", snap?.entry?.label)
+    }
+
+    @Test fun `Multivitamin is strength-unconstrained and a frame strength neither prunes nor satisfies it`() {
+        for (strength in listOf(null, "500 mg", "28-0.8 mg")) {
+            val m = matcher.matchFragments(listOf("MULTIVITAMIN TABS", "MULTIVITAMIN"), strength)
+            assertEquals("Multivitamin", m.leader?.name, "strength=$strength")
+        }
+        assertEquals("Multivitamin", matcher.matchFragments(listOf("MULTIPLE VITAMINS", "MULTI-VITAMIN"), "400 mcg").leader?.name, "label synonyms resolve it")
     }
 
     @Test fun `the full name with both components matches at the strongest tier`() {

@@ -28,8 +28,23 @@ class DrugMatcherTest {
     @Test fun `real asset is a sane size and every entry is well formed`() {
         val n = RealDrugs.db.entries.size
         assertTrue(n in 2000..40000, "entries=$n")
-        assertTrue(RealDrugs.db.entries.all { it.name.isNotBlank() && it.strength > 0 && it.unit.isNotBlank() && it.ndcs.isNotEmpty() })
+        // NDC-derived entries carry NDCs and a strength; the hand-curated overlay (no NDCs) is checked on its own below.
+        val (overlay, ndc) = RealDrugs.db.entries.partition { it.ndcs.isEmpty() }
+        assertTrue(ndc.all { it.name.isNotBlank() && it.strength > 0 && it.unit.isNotBlank() })
+        assertEquals(OVERLAY_NAMES, overlay.map { it.name to it.formClass }.sortedBy { it.first + it.second })
     }
+
+    @Test fun `prenatal vitamins and multivitamin resolve from the shipped asset`() {
+        val prenatal = RealDrugs.db.entries.filter { it.name == "Prenatal Vitamins" }
+        assertEquals(listOf("capsule", "tablet"), prenatal.map { it.formClass }.sorted())
+        assertTrue(prenatal.all { it.components.map { c -> c.value to c.unit } == listOf(28.0 to "mg", 0.8 to "mg") && it.strengthText == "28-0.8 mg" })
+        val multi = RealDrugs.db.entries.filter { it.name == "Multivitamin" }
+        assertEquals(listOf("capsule", "tablet"), multi.map { it.formClass }.sorted())
+        assertTrue(multi.all { it.components.isEmpty() && it.strengthText.isEmpty() })
+        assertEquals("Prenatal Vitamins", matcher.matchFragments(listOf("PRENATAL VITAMINS"), "28-0.8 mg").entry?.name)
+    }
+
+    private val OVERLAY_NAMES = listOf("Multivitamin" to "capsule", "Multivitamin" to "tablet", "Prenatal Vitamins" to "capsule", "Prenatal Vitamins" to "tablet")
 
     // ---- fragment clouds ----------------------------------------------------------------------
 
