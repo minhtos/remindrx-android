@@ -62,7 +62,7 @@ object LabelParser {
             frequencyEvidence = frequencyEvidence(sig, frequency, timeHint),
             mealRelation = mealRelation(sig),
             timeHint = timeHint,
-            quantity = quantity(ocrText),
+            quantity = quantity(ocrText, lines),
             fillDate = fillDate(lines),
         )
     }
@@ -301,16 +301,44 @@ object LabelParser {
         val directions = lines.indexOfFirst { sigStart.containsMatchIn(it) }.let { i ->
             if (i < 0) emptyList() else listOf(lines[i]) + lines.drop(i + 1).take(2).takeWhile { !sigStop.containsMatchIn(it) }
         }
-        val quantity = lines.filter { Regex("\\b(?:qty|quantity|dispensed?)\\b", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        val explicit = lines.filter { Regex("\\b(?:qty|quantity|disp(?:ense[ds]?)?)\\b", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        val quantity = explicit.ifEmpty { listOfNotNull(hashQuantity(lines)?.let { lines[it.second] }) }
         return SupportingLines(nameStrength, directions, quantity)
     }
 
     // ---- quantity and fill date ---------------------------------------------------------------
 
-    /** "Qty 30", "QTY: 30", "Quantity: 30". A digit run glued to a letter ("3O") is OCR noise and reads as nothing. */
-    private fun quantity(text: String): Int? =
-        Regex("\\b(?:qty|quantity|dispensed?)\\b\\s*[:#.]?\\s*(\\d{1,4})\\b", RegexOption.IGNORE_CASE)
+    /**
+     * "Qty 30", "QTY: 30", "Quantity: 30", "Disp: 30". A digit run glued to a letter ("3O") is OCR noise and reads as nothing.
+     * Only when no explicit form is present does the pharmacy "#100" convention apply ([hashQuantity]).
+     */
+    private fun quantity(text: String, lines: List<String>): Int? =
+        Regex("\\b(?:qty|quantity|disp(?:ense[ds]?)?)\\b\\s*[:#.]?\\s*(\\d{1,4})\\b", RegexOption.IGNORE_CASE)
             .find(text.replace('\n', ' '))?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+            ?: hashQuantity(lines)?.first
+
+    // "#100" / "# 100": a bare # then an integer, not glued to a word, not the start of a dash/dot group (phone, code).
+    private val hashToken = Regex("(?<![\\w#])#\\s?(\\d{1,4})(?![\\w]|[-./]\\d)")
+    private val dispLine = Regex("\\bdisp(?:ense[ds]?)?\\b", RegexOption.IGNORE_CASE)
+    private val addressLine = Regex(
+        "\\b(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|court|hwy|suite|ste|apt|unit|po box|box)\\b|\\b\\d{5}(?:-\\d{4})?\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private const val MAX_HASH_QUANTITY = 1000
+
+    /**
+     * The "#100" quantity convention: a #<int> (1..1000) counts only on the drug-name line (a line holding a strength),
+     * the line directly above or below it, or a "Disp" line. Furniture lines (phone, date, Rx/Qty, pharmacy) and address
+     * lines never qualify. Two different qualifying values are ambiguous and read as nothing. Returns (value, line index).
+     */
+    internal fun hashQuantity(lines: List<String>): Pair<Int, Int>? {
+        val nameLines = lines.indices.filter { !skip.containsMatchIn(lines[it]) && !NameZoneExtractor.isFurniture(lines[it]) && strengthToken.containsMatchIn(lines[it]) }
+        val near = nameLines.flatMap { listOf(it - 1, it, it + 1) }.toSet()
+        val found = lines.indices.filter { i -> i in near || dispLine.containsMatchIn(lines[i]) }
+            .filter { i -> !NameZoneExtractor.isFurniture(lines[i]) && !addressLine.containsMatchIn(lines[i]) }
+            .flatMap { i -> hashToken.findAll(lines[i]).mapNotNull { m -> m.groupValues[1].toInt().takeIf { it in 1..MAX_HASH_QUANTITY }?.let { it to i } } }
+        return found.takeIf { f -> f.map { it.first }.distinct().size == 1 }?.first()
+    }
 
     private val notFillDate = Regex("dob|birth|discard|expir|\\bexp\\b|use by|written|refill by", RegexOption.IGNORE_CASE)
     private val monthNames = Month.entries.associateBy { it.name.take(3).lowercase() }
