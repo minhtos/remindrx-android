@@ -1,5 +1,10 @@
 package com.minhtos.remindrx.domain
 
+/** One active-ingredient strength ("28 mg"). A product's strength is a set of these. */
+data class StrengthComponent(val value: Double, val unit: String) {
+    fun matches(o: StrengthComponent) = unit == o.unit && Math.abs(value - o.value) < 1e-6
+}
+
 /**
  * One product from the bundled drug list (derived from the FDA NDC Directory; not RxNorm).
  * [name] is the nonproprietary name as printed there, [ndcs] are product NDCs as labeler+product digits.
@@ -11,13 +16,23 @@ data class DrugEntry(
     val unit: String,
     val form: String,
     val ndcs: List<String>,
+    /** Every active-ingredient strength; a single-strength product has one, equal to [strength] + [unit]. */
+    val components: List<StrengthComponent> = listOf(StrengthComponent(strength, unit)),
 ) {
     /** "Doxycycline Monohydrate": the printed name in title case, for display. */
     val displayName: String
         get() = name.trim().lowercase().split(Regex("\\s+")).joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
 
-    /** "100 mg" */
-    val strengthText: String get() = "${formatNumber(strength)} $unit"
+    /** "100 mg"; a multi-component strength reads "28-0.8 mg" (or "10 mg-5 mcg" when the units differ). */
+    val strengthText: String
+        get() = when {
+            components.size == 1 -> "${formatNumber(strength)} $unit"
+            components.map { it.unit }.distinct().size == 1 -> "${components.joinToString("-") { formatNumber(it.value) }} ${components[0].unit}"
+            else -> components.joinToString("-") { "${formatNumber(it.value)} ${it.unit}" }
+        }
+
+    /** Order-free identity of the strength; a single strength is "100.0mg", as before components existed. */
+    val strengthKey: String get() = components.sortedWith(compareBy({ it.unit }, { it.value })).joinToString("+") { "${it.value}${it.unit}" }
 
     /** Coarse form class used for form agreement: capsule, tablet, or liquid (solutions, suspensions, powders...). */
     val formClass: String get() = formClassOf(form)
@@ -43,7 +58,7 @@ class DrugDatabase(val entries: List<DrugEntry>) {
     }
 
     companion object {
-        /** Parses `drugs.json`: an array of `{"n":..,"b":[..],"s":num,"u":..,"f":..,"c":[..]}` objects. */
+        /** Parses `drugs.json`: an array of `{"n":..,"b":[..],"s":num,"u":..,"f":..,"c":[..]}` objects; a multi-component product adds `"k":[[value,unit],..]`. */
         fun parse(json: String): DrugDatabase {
             val root = MiniJson(json).value()
             @Suppress("UNCHECKED_CAST")
@@ -58,6 +73,9 @@ class DrugDatabase(val entries: List<DrugEntry>) {
                         unit = o["u"] as String,
                         form = o["f"] as String,
                         ndcs = o["c"] as List<String>,
+                        components = (o["k"] as List<List<Any?>>?)
+                            ?.map { StrengthComponent((it[0] as Number).toDouble(), it[1] as String) }
+                            ?: listOf(StrengthComponent((o["s"] as Number).toDouble(), o["u"] as String)),
                     )
                 },
             )

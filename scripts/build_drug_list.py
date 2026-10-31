@@ -11,6 +11,9 @@ This list is NDC-Directory-derived. It is NOT RxNorm.
 Entry shape (compact arrays, one per product, to keep the asset small):
     {"n": generic name as printed, "b": [brand synonyms], "s": strength value, "u": strength unit,
      "f": dosage form, "c": [product NDCs, labeler+product digits, no dashes]}
+Multi-component products (2..MAX_COMPONENTS active ingredients, every component parsed) add
+    "k": [[value, unit], ...]   all components, NDC order; "s"/"u" repeat the first one.
+Single-strength entries have no "k" and are byte-identical to the previous format.
 """
 import io
 import json
@@ -42,6 +45,7 @@ FORMS = {
 ROUTE_OK = "ORAL"
 # Unit tokens the matcher can pair with a parsed "N mg" strength.
 UNITS = {"MG": "mg", "MCG": "mcg", "UG": "mcg", "G": "g", "ML": "ml", "[IU]": "iu", "[USP'U]": "units", "UNITS": "units"}
+MAX_COMPONENTS = 4
 MAX_STRENGTH_VARIANTS = 12
 PRUNE_ABOVE = 40000
 
@@ -50,10 +54,9 @@ def norm_ndc(product_ndc: str) -> str:
     return re.sub(r"\D", "", product_ndc)
 
 
-def first_strength(num: str, unit: str):
-    """First active ingredient's strength; combination products keep ingredient 1 (the name lists all)."""
-    n = num.split(";")[0].strip()
-    u = unit.split(";")[0].strip().upper()
+def one_strength(num: str, unit: str):
+    n = num.strip()
+    u = unit.strip().upper()
     u = u.split("/")[0].strip() if "/" in u and u.split("/")[0] in UNITS else u
     if u not in UNITS or not n:
         return None
@@ -64,6 +67,23 @@ def first_strength(num: str, unit: str):
     if v <= 0:
         return None
     return (int(v) if v == int(v) else v), UNITS[u]
+
+
+def strength_components(num: str, unit: str):
+    """The product's strength as a list of (value, unit) components, one per active ingredient, in NDC order.
+
+    Every component must parse: a partly-parsed list would silently drop a component. When any component does not
+    parse, or there are more than MAX_COMPONENTS (kits of vitamins, homeopathic mixes), fall back to the legacy
+    first-ingredient strength as a one-component list (the name still lists every ingredient).
+    """
+    nums = num.split(";")
+    units = unit.split(";")
+    if 1 < len(nums) <= MAX_COMPONENTS and len(units) == len(nums):
+        parsed = [one_strength(n, u) for n, u in zip(nums, units)]
+        if all(parsed):
+            return parsed, True
+    first = one_strength(nums[0], units[0])
+    return ([first] if first else None), False
 
 
 def main() -> int:
@@ -77,7 +97,8 @@ def main() -> int:
     header = lines[0].split("\t")
     col = {h: i for i, h in enumerate(header)}
     total = 0
-    groups = {}  # (name, strength, unit, form) -> {"brands": set, "ndcs": set}
+    multi_rows = 0
+    groups = {}  # (name, sorted components, form) -> {"brands": set, "ndcs": set, "name", "comps"}
     for line in lines[1:]:
         p = line.split("\t")
         if len(p) < len(header):
@@ -88,13 +109,15 @@ def main() -> int:
             continue
         if p[col["MARKETINGCATEGORYNAME"]].upper().startswith(("UNAPPROVED DRUG OTHER", "BULK")):
             continue
-        st = first_strength(p[col["ACTIVE_NUMERATOR_STRENGTH"]], p[col["ACTIVE_INGRED_UNIT"]])
+        comps, multi = strength_components(p[col["ACTIVE_NUMERATOR_STRENGTH"]], p[col["ACTIVE_INGRED_UNIT"]])
         name = re.sub(r"\s+", " ", p[col["NONPROPRIETARYNAME"]].strip())
-        if st is None or not name:
+        if comps is None or not name:
             continue
-        # Combination products list every ingredient in the name ("A and B"); keep them, the name carries it.
-        key = (name.upper(), st[0], st[1], form)
-        g = groups.setdefault(key, {"brands": set(), "ndcs": set(), "name": name})
+        multi_rows += multi
+        # Combination products list every ingredient in the name ("A and B"); the components are an unordered set
+        # (the NDC lists "10; 12.5" and "12.5; 10" for the same product), so the dedupe key sorts them.
+        key = (name.upper(), tuple(sorted(comps, key=lambda c: (c[1], c[0]))), form)
+        g = groups.setdefault(key, {"brands": set(), "ndcs": set(), "name": name, "comps": comps})
         brand = re.sub(r"\s+", " ", p[col["PROPRIETARYNAME"]].strip())
         if brand and brand.upper() != name.upper():
             g["brands"].add(brand)
@@ -104,7 +127,7 @@ def main() -> int:
     if len(entries) > PRUNE_ABOVE:
         by_nf = defaultdict(list)
         for k, g in entries:
-            by_nf[(k[0], k[3])].append((k, g))
+            by_nf[(k[0], k[2])].append((k, g))
         entries = []
         for items in by_nf.values():
             if len(items) > MAX_STRENGTH_VARIANTS:
@@ -112,11 +135,15 @@ def main() -> int:
                 pruned += len(items) - MAX_STRENGTH_VARIANTS
                 items = items[:MAX_STRENGTH_VARIANTS]
             entries.extend(items)
-    entries.sort(key=lambda kg: (kg[0][0], kg[0][3], kg[0][2], kg[0][1]))
-    out = [
-        {"n": g["name"], "b": sorted(g["brands"])[:6], "s": k[1], "u": k[2], "f": k[3].lower(), "c": sorted(g["ndcs"])[:8]}
-        for k, g in entries
-    ]
+    entries.sort(key=lambda kg: (kg[0][0], kg[0][2], kg[0][1]))
+    out = []
+    for k, g in entries:
+        e = {"n": g["name"], "b": sorted(g["brands"])[:6], "s": k[1][0][0], "u": k[1][0][1], "f": k[2].lower(), "c": sorted(g["ndcs"])[:8]}
+        if len(k[1]) > 1:
+            e["k"] = [[v, u] for v, u in g["comps"]]
+            e["s"], e["u"] = g["comps"][0]
+        out.append(e)
+    multi = sum(1 for e in out if "k" in e)
     ASSETS.mkdir(parents=True, exist_ok=True)
     asset = ASSETS / "drugs.json"
     asset.write_text(json.dumps(out, separators=(",", ":")), encoding="utf-8")
@@ -131,18 +158,23 @@ def main() -> int:
 - Product rows read: {total}
 - Filters: dosage form in {{{", ".join(sorted(f.lower() for f in FORMS))}}}; route includes ORAL;
   marketing category not "unapproved drug other" / "bulk ingredient"; a non-empty nonproprietary name; a parseable
-  first-ingredient strength with unit in {{{", ".join(sorted(UNITS.values()))}}}.
-- Dedupe: identical (generic name, strength value, strength unit, dosage form) merge into one entry; brand names and
+  strength with unit in {{{", ".join(sorted(UNITS.values()))}}}.
+- Strength components: a product with 2..{MAX_COMPONENTS} active ingredients whose every component parses keeps the full
+  component list (`k`; {multi} entries from {multi_rows} product rows). A product with a component that does not parse, or
+  with more than {MAX_COMPONENTS} ingredients (vitamin kits, homeopathic mixes), keeps only the first ingredient's strength as before.
+- Marketing categories are unchanged: "unapproved drug other" is still excluded, which is where prenatal vitamins and
+  multivitamins live in the NDC Directory (5 prenatal-named products, none with a 28 mg / 0.8 mg strength).
+- Dedupe: identical (generic name, sorted strength components, dosage form) merge into one entry; brand names and
   product NDCs (labeler+product digits, no dashes) are unioned (at most 6 brands and 8 NDCs kept per entry).
 - Strength-variant pruning (>{PRUNE_ABOVE} entries -> keep the {MAX_STRENGTH_VARIANTS} most-marketed strengths per name+form): {"applied, dropped " + str(pruned) + " entries" if pruned else "not needed"}.
 - Entries: {len(out)}
 - Asset size: {size} bytes
 - Case and punctuation are kept as printed; the matcher normalizes at match time.
-- Combination products keep the first ingredient's strength; the name lists every ingredient.
+- The name lists every ingredient of a combination product.
 """,
         encoding="utf-8",
     )
-    print(f"entries={len(out)} size={size} pruned={pruned} rows={total}")
+    print(f"entries={len(out)} multi={multi} multi_rows={multi_rows} size={size} pruned={pruned} rows={total}")
     return 0
 
 
