@@ -98,6 +98,7 @@ fun RotateScan(onDone: (RotateScanResult) -> Unit, onCancel: () -> Unit, onFaile
     var elapsed by remember { mutableStateOf(0) }
     var camera by remember { mutableStateOf<Camera?>(null) }
     var torchOn by remember { mutableStateOf(false) }
+    var incompletePrompt by remember { mutableStateOf(false) }
     val executor = remember { Executors.newSingleThreadExecutor() }
     val finished = progress.state != StitchState.COLLECTING
     val reader = remember {
@@ -169,7 +170,7 @@ fun RotateScan(onDone: (RotateScanResult) -> Unit, onCancel: () -> Unit, onFaile
             if (frames == lastFrames) continue
             lastFrames = frames
             val snapshot = result
-            val fragments = consensus.frameFragments()
+            val fragments = consensus.frameFragments(snapshot.parsed.strength.ifBlank { null })
             val texts = consensus.frameTexts
             drugMatch = withContext(Dispatchers.Default) { RotateScan.match(matcher, snapshot, fragments, texts, null) }
         }
@@ -181,6 +182,13 @@ fun RotateScan(onDone: (RotateScanResult) -> Unit, onCancel: () -> Unit, onFaile
             executor.shutdown()
             runCatching { ProcessCameraProvider.getInstance(context).get().unbindAll() }
         }
+    }
+
+    fun finishScan() {
+        stitcher.finish()
+        val strip = if (stitcher.canFinish) stitcher.panorama() else null
+        val strength = consensus.result().parsed.strength.ifBlank { null }
+        onDone(RotateScanResult(consensus.result(), consensus.frameFragments(strength), consensus.frameTexts, strip, PanoramaStatus.of(stitcher.accepted, strip != null)))
     }
 
     val panoramaUsable = shown != null && (finished || progress.canFinish)
@@ -205,6 +213,13 @@ fun RotateScan(onDone: (RotateScanResult) -> Unit, onCancel: () -> Unit, onFaile
                     }
                     Text(matchLine(drugMatch), style = MaterialTheme.typography.titleSmall)
                     ConsensusRows(result)
+                    if (incompletePrompt) {
+                        Text(INCOMPLETE_PROMPT, style = MaterialTheme.typography.bodyLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Gap), modifier = Modifier.fillMaxWidth()) {
+                            Button(onClick = { incompletePrompt = false }, modifier = Modifier.weight(1f).heightIn(min = Tokens.MinTouchTarget)) { Text("Keep rotating") }
+                            OutlinedButton(onClick = { finishScan() }, modifier = Modifier.weight(1f).heightIn(min = Tokens.MinTouchTarget)) { Text("Finish without it") }
+                        }
+                    }
                 }
             }
             if (camera?.cameraInfo?.hasFlashUnit() == true) {
@@ -215,9 +230,8 @@ fun RotateScan(onDone: (RotateScanResult) -> Unit, onCancel: () -> Unit, onFaile
             }
             Button(
                 onClick = {
-                    stitcher.finish()
-                    val strip = if (stitcher.canFinish) stitcher.panorama() else null
-                    onDone(RotateScanResult(consensus.result(), consensus.frameFragments(), consensus.frameTexts, strip, PanoramaStatus.of(stitcher.accepted, strip != null)))
+                    // A strip that has frames but is not yet usable would be discarded: ask first (only while it can still grow).
+                    if (stitcher.state == StitchState.COLLECTING && stitcher.accepted >= 1 && !stitcher.canFinish) incompletePrompt = true else finishScan()
                 },
                 enabled = ready,
                 colors = if (emphasized) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
@@ -229,6 +243,7 @@ fun RotateScan(onDone: (RotateScanResult) -> Unit, onCancel: () -> Unit, onFaile
 }
 
 private const val MATCH_INTERVAL_MS = 1200L
+private const val INCOMPLETE_PROMPT = "The label picture isn't complete yet. A few more seconds of rotating captures the whole label."
 
 private fun stateLine(state: StitchState) = when (state) {
     StitchState.COLLECTING -> "Keep rotating…"
