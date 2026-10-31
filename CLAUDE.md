@@ -35,7 +35,12 @@ Plan of record: `PLAN.md`. Portfolio artifact; no monetization.
 - `drugs.json` entries may carry `k` (all strength components, 2..4 ingredients, every component parsed); `s`/`u` repeat the
   first. A strength is an unordered component set. Matcher: frame components equal to the entry's = full vote, proper
   subset = vote x0.85, a component the entry lacks = pruned. Name tokens are weighted 0.3..1.0 by document frequency over
-  the asset's distinct names. Quantity `#<int>` (1..1000) qualifies only near the name line or on a Disp line.
+  the asset's distinct names. Quantity `#<int>` (1..1000) qualifies only near the name line or on a Disp line; hyphenated
+  pairs (`#10-3296`), chained `#` and Rx-governed `#` are rejected; a `#`-sourced count off the lattice (<=30, 100, multiples
+  of 30 to 360) is kept but NEEDS_CLOSER_LOOK; explicit QTY/Disp values are never lattice-flagged.
+- `scripts/supplement_overlay.json` is hand-curated (Prenatal Vitamins, Multivitamin; NOT NDC data) and merged by the
+  generator; provenance must keep the NDC-derived / overlay split. A `k: []` entry is strength-unconstrained for the
+  matcher. Additions are Minh's call, one justification each. The generator uses `.work/ndc-cache/ndctext.zip` when present.
 
 ## Traps
 - Format: trap -> cost -> correct move. Add an entry whenever an incident
