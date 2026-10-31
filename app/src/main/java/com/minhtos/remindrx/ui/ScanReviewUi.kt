@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import android.graphics.BitmapFactory
 import com.minhtos.remindrx.domain.Anchors
+import com.minhtos.remindrx.domain.BEST_MATCH_LABEL
 import com.minhtos.remindrx.domain.EntryDraft
 import com.minhtos.remindrx.domain.FieldFlag
 import com.minhtos.remindrx.domain.FieldStatus
@@ -48,6 +49,9 @@ private fun sourceName(s: ScanSource) = when (s) {
     ScanSource.NDC_ANCHOR -> "NDC number on the label"
     ScanSource.LIVE_SCAN -> "live reading"
     ScanSource.LABEL_SCAN -> "label scan"
+    ScanSource.LOCKED -> "From your scan"
+    ScanSource.CHECK -> "final check of the whole scan"
+    ScanSource.BEST_MATCH -> BEST_MATCH_LABEL
 }
 
 /** Under the name field: where the name came from. Icon + text, never colour alone. */
@@ -59,7 +63,11 @@ fun NameSourceTag(merged: MergedScan) {
     Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Gap), verticalAlignment = Alignment.CenterVertically) {
         Icon(if (matched) Icons.Filled.Check else Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
         Text(
-            if (matched) "Matched from your label scan" else "Read from the label — check carefully",
+            when {
+                matched -> "Matched from your label scan"
+                ScanSource.BEST_MATCH in merged.name.sources -> BEST_MATCH_LABEL
+                else -> "Read from the label — check carefully"
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.primary,
         )

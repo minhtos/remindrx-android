@@ -10,8 +10,14 @@ enum class FieldStatus { CLEAN, FLAGGED, DISPUTED, MISSING }
  */
 enum class FieldFlag { CHECK_CAREFULLY, NEEDS_CLOSER_LOOK, CHANNELS_DIFFER }
 
-/** Where a value came from. LIVE_SCAN = streaming consensus; LABEL_SCAN = the stitched panorama read. */
-enum class ScanSource { DRUG_MATCH, NDC_ANCHOR, LIVE_SCAN, LABEL_SCAN }
+/**
+ * Where a value came from. LIVE_SCAN = streaming consensus; LABEL_SCAN = the stitched panorama read;
+ * LOCKED = a value the scan session locked in; CHECK = the final re-read of the whole scan, set against a lock;
+ * BEST_MATCH = the session's best drug-list leader, which was never confident enough to settle the name.
+ */
+enum class ScanSource { DRUG_MATCH, NDC_ANCHOR, LIVE_SCAN, LABEL_SCAN, LOCKED, CHECK, BEST_MATCH }
+
+const val BEST_MATCH_LABEL = "Best match from your label scan — check carefully"
 
 /** One side of a dispute, shown to the patient as a tappable choice. [tier] is set for frequency candidates. */
 data class Candidate<T>(val value: T, val source: ScanSource, val lines: List<String> = emptyList(), val tier: FrequencyEvidence? = null)
@@ -170,7 +176,7 @@ object ScanMerger {
         return MergedField(value, FieldStatus.CLEAN, sources, lines)
     }
 
-    private fun sameStrength(a: String, b: String): Boolean {
+    internal fun sameStrength(a: String, b: String): Boolean {
         val pa = DrugMatcher.parseStrength(a)
         val pb = DrugMatcher.parseStrength(b)
         return if (pa != null && pb != null) pa.second == pb.second && Math.abs(pa.first - pb.first) < 1e-6 else a.trim().equals(b.trim(), ignoreCase = true)
@@ -191,7 +197,7 @@ object ScanMerger {
         return MergedField.missing()
     }
 
-    private fun formOfDose(dose: String): String? = when {
+    internal fun formOfDose(dose: String): String? = when {
         dose.contains("capsule", ignoreCase = true) -> "capsule"
         dose.contains("tablet", ignoreCase = true) -> "tablet"
         dose.contains("softgel", ignoreCase = true) -> "softgel"
@@ -223,7 +229,7 @@ object ScanMerger {
 
     private fun tierOf(p: ParsedLabel) = if (p.frequency == null) FrequencyEvidence.NONE else p.frequencyEvidence.takeIf { it != FrequencyEvidence.NONE } ?: FrequencyEvidence.BARE_DAILY
 
-    private fun single(value: FrequencyKind, tier: FrequencyEvidence, sources: List<ScanSource>, lines: List<String>): MergedField<FrequencyKind> =
+    internal fun single(value: FrequencyKind, tier: FrequencyEvidence, sources: List<ScanSource>, lines: List<String>): MergedField<FrequencyKind> =
         if (tier == FrequencyEvidence.BARE_DAILY) {
             MergedField(value, FieldStatus.FLAGGED, sources, lines, FieldFlag.NEEDS_CLOSER_LOOK, BARE_DAILY_NOTE, tier = tier)
         } else {
