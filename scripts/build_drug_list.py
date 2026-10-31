@@ -3,10 +3,12 @@
 
 Run once at data-prep time (needs network; the app itself stays offline):
     python3 -I scripts/build_drug_list.py
+A copy of the zip at .work/ndc-cache/ndctext.zip (gitignored) is used instead of downloading when present.
 
 Source: https://www.accessdata.fda.gov/cder/ndctext.zip (public US-government data, no account).
 Emits app/src/main/assets/drugs.json and app/src/main/assets/drugs-PROVENANCE.md.
-This list is NDC-Directory-derived. It is NOT RxNorm.
+The NDC-derived entries are NDC-Directory-derived (NOT RxNorm). A small hand-curated overlay
+(scripts/supplement_overlay.json: supplement classes the directory cannot represent) is merged in and is NOT NDC data.
 
 Entry shape (compact arrays, one per product, to keep the asset small):
     {"n": generic name as printed, "b": [brand synonyms], "s": strength value, "u": strength unit,
@@ -29,6 +31,8 @@ from pathlib import Path
 URL = "https://www.accessdata.fda.gov/cder/ndctext.zip"
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "app" / "src" / "main" / "assets"
+CACHE = ROOT / ".work" / "ndc-cache" / "ndctext.zip"
+OVERLAY = ROOT / "scripts" / "supplement_overlay.json"
 
 # Outpatient-relevant dosage forms (FDA DOSAGEFORMNAME, upper-cased) kept as-is.
 FORMS = {
@@ -86,13 +90,25 @@ def strength_components(num: str, unit: str):
     return ([first] if first else None), False
 
 
+def load_overlay():
+    """The hand-curated supplement class entries (scripts/supplement_overlay.json). NOT NDC data."""
+    entries = json.loads(OVERLAY.read_text(encoding="utf-8"))["entries"]
+    for e in entries:
+        assert set(e) == {"n", "b", "s", "u", "f", "c", "k"} and e["c"] == [], f"bad overlay entry: {e}"
+    return entries
+
+
 def main() -> int:
-    with tempfile.TemporaryDirectory() as tmp:
+    retrieved = date.today()
+    if CACHE.exists():  # an already downloaded copy (gitignored, local to this VM): reproducible rebuilds with no network
+        data = CACHE.read_bytes()
+        retrieved = date.fromtimestamp(CACHE.stat().st_mtime)
+    else:
         print(f"downloading {URL}", file=sys.stderr)
         req = urllib.request.Request(URL, headers={"User-Agent": "remindrx-drug-list-builder"})
         data = urllib.request.urlopen(req, timeout=120).read()
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            raw = z.read("product.txt").decode("latin-1")
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        raw = z.read("product.txt").decode("latin-1")
     lines = raw.splitlines()
     header = lines[0].split("\t")
     col = {h: i for i, h in enumerate(header)}
@@ -144,6 +160,9 @@ def main() -> int:
             e["s"], e["u"] = g["comps"][0]
         out.append(e)
     multi = sum(1 for e in out if "k" in e)
+    ndc_entries = len(out)
+    overlay = load_overlay()
+    out.extend(overlay)  # appended after the NDC entries, so those stay byte-identical to an overlay-free build
     ASSETS.mkdir(parents=True, exist_ok=True)
     asset = ASSETS / "drugs.json"
     asset.write_text(json.dumps(out, separators=(",", ":")), encoding="utf-8")
@@ -153,8 +172,8 @@ def main() -> int:
 
 - Source: FDA National Drug Code Directory, product file (`product.txt` inside {URL}).
   Public US-government data, downloaded without an account.
-- Retrieved: {date.today().isoformat()} by `scripts/build_drug_list.py` (run once at prep time; the app never touches the network).
-- This list is derived from the NDC Directory. It is **not** RxNorm; the FHIR RxNorm coding field stays unpopulated.
+- Retrieved: {retrieved.isoformat()} by `scripts/build_drug_list.py` (run once at prep time; the app never touches the network).
+- The NDC-derived entries come from the NDC Directory. They are **not** RxNorm; the FHIR RxNorm coding field stays unpopulated.
 - Product rows read: {total}
 - Filters: dosage form in {{{", ".join(sorted(f.lower() for f in FORMS))}}}; route includes ORAL;
   marketing category not "unapproved drug other" / "bulk ingredient"; a non-empty nonproprietary name; a parseable
@@ -167,14 +186,17 @@ def main() -> int:
 - Dedupe: identical (generic name, sorted strength components, dosage form) merge into one entry; brand names and
   product NDCs (labeler+product digits, no dashes) are unioned (at most 6 brands and 8 NDCs kept per entry).
 - Strength-variant pruning (>{PRUNE_ABOVE} entries -> keep the {MAX_STRENGTH_VARIANTS} most-marketed strengths per name+form): {"applied, dropped " + str(pruned) + " entries" if pruned else "not needed"}.
-- Entries: {len(out)}
+- Overlay: {len(overlay)} entries, appended after the NDC entries from `scripts/supplement_overlay.json`. These are
+  **hand-curated class entries (Prenatal Vitamins, Multivitamin), NOT NDC Directory data**: they carry no NDCs, and
+  Multivitamin has no strength components (strength-unconstrained for the matcher).
+- Entries: {len(out)} total = {ndc_entries} NDC-derived + {len(overlay)} hand-curated overlay
 - Asset size: {size} bytes
 - Case and punctuation are kept as printed; the matcher normalizes at match time.
 - The name lists every ingredient of a combination product.
 """,
         encoding="utf-8",
     )
-    print(f"entries={len(out)} multi={multi} multi_rows={multi_rows} size={size} pruned={pruned} rows={total}")
+    print(f"entries={len(out)} ndc={ndc_entries} overlay={len(overlay)} multi={multi} multi_rows={multi_rows} size={size} pruned={pruned} rows={total}")
     return 0
 
 

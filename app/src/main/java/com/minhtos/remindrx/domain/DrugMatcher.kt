@@ -93,7 +93,9 @@ class DrugMatcher(private val db: DrugDatabase) {
         val fits = LinkedHashMap<Int, Boolean>()
         for (i in pool) {
             val comps = prepared[i].entry.components
-            if (s.all { w -> comps.any { it.matches(w) } }) fits[i] = comps.size > s.size
+            // A class entry with no components never prunes on strength and does not satisfy one: name tokens decide.
+            if (comps.isEmpty()) fits[i] = false
+            else if (s.all { w -> comps.any { it.matches(w) } }) fits[i] = comps.size > s.size
         }
         return fits
     }

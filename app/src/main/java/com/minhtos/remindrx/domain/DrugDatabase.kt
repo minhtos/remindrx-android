@@ -16,7 +16,10 @@ data class DrugEntry(
     val unit: String,
     val form: String,
     val ndcs: List<String>,
-    /** Every active-ingredient strength; a single-strength product has one, equal to [strength] + [unit]. */
+    /**
+     * Every active-ingredient strength; a single-strength product has one, equal to [strength] + [unit]. Empty only for a
+     * curated class entry whose formulations vary (Multivitamin): it is strength-unconstrained for the matcher.
+     */
     val components: List<StrengthComponent> = listOf(StrengthComponent(strength, unit)),
 ) {
     /** "Doxycycline Monohydrate": the printed name in title case, for display. */
@@ -26,10 +29,14 @@ data class DrugEntry(
     /** "100 mg"; a multi-component strength reads "28-0.8 mg" (or "10 mg-5 mcg" when the units differ). */
     val strengthText: String
         get() = when {
+            components.isEmpty() -> ""
             components.size == 1 -> "${formatNumber(strength)} $unit"
             components.map { it.unit }.distinct().size == 1 -> "${components.joinToString("-") { formatNumber(it.value) }} ${components[0].unit}"
             else -> components.joinToString("-") { "${formatNumber(it.value)} ${it.unit}" }
         }
+
+    /** Name plus strength for display; just the name for a curated class entry with no strength components. */
+    val label: String get() = "$displayName $strengthText".trim()
 
     /** Order-free identity of the strength; a single strength is "100.0mg", as before components existed. */
     val strengthKey: String get() = components.sortedWith(compareBy({ it.unit }, { it.value })).joinToString("+") { "${it.value}${it.unit}" }

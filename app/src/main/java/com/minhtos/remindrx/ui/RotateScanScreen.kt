@@ -266,10 +266,10 @@ private fun stateLine(state: StitchState) = when (state) {
 
 /** The session's best snapshot leads once there is one; the live computation's weak/strong wording covers the time before. */
 private fun matchLine(snapshot: MatchSnapshot?, m: DrugMatch?): String = when {
-    snapshot != null && snapshot.confident -> "Medication match: ${snapshot.entry.displayName} ${snapshot.entry.strengthText} — locked"
-    snapshot != null -> "Best match so far: ${snapshot.entry.displayName} ${snapshot.entry.strengthText} — keep rotating to confirm"
-    m?.confidence == MatchConfidence.CONFIDENT && m.entry != null -> "Medication match: ${m.entry.displayName} ${m.entry.strengthText} — strong"
-    m?.leader != null -> "Medication match: ${m.leader.displayName} ${m.leader.strengthText} — weak, keep rotating"
+    snapshot != null && snapshot.confident -> "Medication match: ${snapshot.entry.label} — locked"
+    snapshot != null -> "Best match so far: ${snapshot.entry.label} — keep rotating to confirm"
+    m?.confidence == MatchConfidence.CONFIDENT && m.entry != null -> "Medication match: ${m.entry.label} — strong"
+    m?.leader != null -> "Medication match: ${m.leader.label} — weak, keep rotating"
     else -> "Medication match: looking…"
 }
 
