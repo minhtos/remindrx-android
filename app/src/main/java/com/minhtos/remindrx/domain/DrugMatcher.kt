@@ -40,8 +40,23 @@ class DrugMatcher(private val db: DrugDatabase) {
 
     private val prepared: List<Prepared> = db.entries.withIndex().mapNotNull { (i, e) ->
         val t = tokens(e.name)
-        if (t.isEmpty()) null else Prepared(i, e, t, e.brands.map(::tokens).filter { it.isNotEmpty() }, t.joinToString(" ") + "|" + e.strength + e.unit)
+        if (t.isEmpty()) null else Prepared(i, e, t, e.brands.map(::tokens).filter { it.isNotEmpty() }, t.joinToString(" ") + "|" + e.strengthKey)
     }
+
+    /**
+     * Token distinctiveness: the share of distinct drug names in the asset that carry the token. A token that names few
+     * drugs (PRENATAL, DOXYCYCLINE) weighs more in a name score than one most names carry (VITAMINS, HYDROCHLORIDE).
+     * Computed once at load from the shipped list; a token the list has never seen weighs the maximum.
+     */
+    private val tokenWeight: Map<String, Double> = run {
+        val names = db.entries.map { tokens(it.name) }.filter { it.isNotEmpty() }.distinctBy { it.joinToString(" ") }
+        val df = HashMap<String, Int>()
+        names.forEach { n -> n.toSet().forEach { df[it] = (df[it] ?: 0) + 1 } }
+        val top = Math.log(names.size + 1.0)
+        df.mapValues { (_, d) -> MIN_TOKEN_WEIGHT + (1 - MIN_TOKEN_WEIGHT) * Math.log((names.size + 1.0) / (d + 1.0)) / top }
+    }
+
+    private fun weight(token: String) = tokenWeight[token] ?: 1.0
     private val preparedIndex: Map<Int, Int> = HashMap<Int, Int>().also { m -> prepared.forEachIndexed { i, p -> m[p.dbIndex] = i } }
 
     /**
@@ -51,7 +66,7 @@ class DrugMatcher(private val db: DrugDatabase) {
      * @param ndcTexts raw OCR texts searched for a product NDC present in the list.
      */
     fun match(sources: List<Source>, strength: String? = null, formHint: String? = null, ndcTexts: List<String> = emptyList()): DrugMatch {
-        val wanted = strength?.let(::parseStrength)
+        val wanted = strength?.let(::parseComponents)
         val hint = formHint?.takeIf { it.isNotBlank() }?.let { DrugEntry.formClassOf(it) }
         val ndcIdx = ndcHits(ndcTexts)
         var pool: List<Int> = prepared.indices.toList()
@@ -69,9 +84,19 @@ class DrugMatcher(private val db: DrugDatabase) {
         return vote(sources, pool, hint, wanted, ndcIdx.isNotEmpty())
     }
 
-    /** Pool entries with exactly this strength. */
-    private fun withStrength(pool: List<Int>, s: Pair<Double, String>) =
-        pool.filter { prepared[it].entry.let { e -> e.unit == s.second && Math.abs(e.strength - s.first) < 1e-6 } }
+    /**
+     * Pool entries the printed strength [s] is consistent with, mapped to whether the sighting is only partial.
+     * Equal component sets fit fully; a frame whose components are a proper subset of the entry's saw only part of the
+     * printed strength (SUBSET, voted at reduced weight); a frame component the entry lacks contradicts it (pruned).
+     */
+    private fun withStrength(pool: List<Int>, s: List<StrengthComponent>): Map<Int, Boolean> {
+        val fits = LinkedHashMap<Int, Boolean>()
+        for (i in pool) {
+            val comps = prepared[i].entry.components
+            if (s.all { w -> comps.any { it.matches(w) } }) fits[i] = comps.size > s.size
+        }
+        return fits
+    }
 
     /** Convenience: each fragment is its own weight-1 source. */
     fun matchFragments(fragments: List<String>, strength: String? = null, formHint: String? = null, ndcTexts: List<String> = emptyList()) =
@@ -95,7 +120,7 @@ class DrugMatcher(private val db: DrugDatabase) {
      * weight, so junk frames cannot dilute the share, margin or aggregate. Each fragment is pruned by its own strength,
      * else by [labelStrength]; an NDC-derived pool with no entry of that strength is kept whole (the strength may be what is wrong).
      */
-    private fun vote(sources: List<Source>, pool: List<Int>, hint: String?, labelStrength: Pair<Double, String>?, fromNdc: Boolean): DrugMatch {
+    private fun vote(sources: List<Source>, pool: List<Int>, hint: String?, labelStrength: List<StrengthComponent>?, fromNdc: Boolean): DrugMatch {
         if (pool.isEmpty()) return DrugMatch.NONE
         val cache = HashMap<String, Map<String, Scored>>()
         val voteWeight = HashMap<String, Double>()
@@ -108,10 +133,10 @@ class DrugMatcher(private val db: DrugDatabase) {
             if (frags.isEmpty()) continue
             val w = source.weight / frags.size
             for (f in frags) {
-                val wanted = source.strengths[f.lowercase()]?.let(::parseStrength) ?: labelStrength
-                val fragPool = if (wanted == null) pool else withStrength(pool, wanted).let { if (it.isEmpty() && fromNdc) pool else it }
-                if (fragPool.isEmpty()) continue
-                val scores = cache.getOrPut("$f|$wanted") { scoreFragment(f, fragPool, hint) }
+                val wanted = source.strengths[f.lowercase()]?.let(::parseComponents) ?: labelStrength
+                val fits = if (wanted == null) pool.associateWith { false } else withStrength(pool, wanted).let { if (it.isEmpty() && fromNdc) pool.associateWith { false } else it }
+                if (fits.isEmpty()) continue
+                val scores = cache.getOrPut("$f|$wanted") { scoreFragment(f, fits, hint) }
                 allWeight += w
                 scores.forEach { (id, s) -> aggregate[id] = (aggregate[id] ?: 0.0) + w * s.score }
                 val top = scores.values.maxWithOrNull(compareBy({ it.score }, { it.identity })) ?: continue
@@ -144,14 +169,15 @@ class DrugMatcher(private val db: DrugDatabase) {
     private class Scored(val identity: String, val score: Double)
 
     /** Best score per identity (top few only) for one fragment over the candidate pool. */
-    private fun scoreFragment(fragment: String, pool: List<Int>, hint: String?): Map<String, Scored> {
+    private fun scoreFragment(fragment: String, fits: Map<Int, Boolean>, hint: String?): Map<String, Scored> {
         val f = tokens(fragment)
         val byIdentity = HashMap<String, Double>()
-        for (i in pool) {
+        for ((i, partial) in fits) {
             val p = prepared[i]
             var s = nameScore(f, p.tokens)
             for (b in p.brands) s = maxOf(s, BRAND_DISCOUNT * nameScore(f, b))
             if (hint != null && p.entry.formClass != hint) s *= FORM_MISMATCH_FACTOR
+            if (partial) s *= SUBSET_FACTOR
             if (s > 0.0 && s > (byIdentity[p.identity] ?: 0.0)) byIdentity[p.identity] = s
         }
         return byIdentity.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
@@ -162,7 +188,7 @@ class DrugMatcher(private val db: DrugDatabase) {
     private fun nameScore(f: List<String>, e: List<String>): Double {
         val fragSim = f.map { ft -> e.maxOf { tokenSim(ft, it) } }
         val entSim = e.map { et -> f.maxOf { tokenSim(it, et) } }
-        var s = FRAGMENT_WEIGHT * fragSim.average() + (1 - FRAGMENT_WEIGHT) * entSim.average()
+        var s = FRAGMENT_WEIGHT * weightedAverage(f, fragSim) + (1 - FRAGMENT_WEIGHT) * weightedAverage(e, entSim)
         // A salt word in the fragment that matches nothing in an entry that has a (different) salt: contradiction.
         val entryHasSalt = e.any { it in SALTS }
         if (entryHasSalt) {
@@ -170,6 +196,11 @@ class DrugMatcher(private val db: DrugDatabase) {
             s -= SALT_CONTRADICTION * contradictions
         }
         return s.coerceAtLeast(0.0)
+    }
+
+    private fun weightedAverage(tokens: List<String>, sims: List<Double>): Double {
+        val w = tokens.map(::weight)
+        return sims.indices.sumOf { w[it] * sims[it] } / w.sum()
     }
 
     companion object {
@@ -188,6 +219,10 @@ class DrugMatcher(private val db: DrugDatabase) {
         private const val BRAND_DISCOUNT = 0.8
         private const val FORM_MISMATCH_FACTOR = 0.8
         private const val SALT_CONTRADICTION = 0.15
+        /** A frame that printed only part of an entry's strength components votes at this fraction of the score. */
+        private const val SUBSET_FACTOR = 0.85
+        /** Weight floor of the commonest token; the rarest approaches 1. */
+        private const val MIN_TOKEN_WEIGHT = 0.3
         private const val KEEP_PER_FRAGMENT = 8
         private const val JW_FLOOR = 0.88
 
@@ -226,6 +261,20 @@ class DrugMatcher(private val db: DrugDatabase) {
             val m = Regex("^\\s*(\\d+(?:\\.\\d+)?)\\s*(mcg|mg|ml|g|iu|units?)\\s*$", RegexOption.IGNORE_CASE).find(s) ?: return null
             val unit = m.groupValues[2].lowercase().let { if (it == "unit") "units" else it }
             return m.groupValues[1].toDouble() to unit
+        }
+
+        private val componentsRegex = Regex(
+            "^\\s*(\\d+(?:\\.\\d+)?(?:\\s*[-/]\\s*\\d+(?:\\.\\d+)?)*)\\s*(mcg|mg|ml|g|iu|units?)\\s*$", RegexOption.IGNORE_CASE,
+        )
+
+        /**
+         * "100 mg" -> [100 mg]; "28-0.8 mg", "10/25MG", "10 - 25 mg" -> one component per number, all in the shared unit.
+         * Null when it is not a clean strength.
+         */
+        fun parseComponents(s: String): List<StrengthComponent>? {
+            val m = componentsRegex.find(s) ?: return null
+            val unit = m.groupValues[2].lowercase().let { if (it == "unit") "units" else it }
+            return m.groupValues[1].split(Regex("\\s*[-/]\\s*")).map { StrengthComponent(it.toDouble(), unit) }
         }
 
         /** The name-zone candidates of one OCR text as a voting source; a text with no name zone yields a source that abstains. */

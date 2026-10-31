@@ -53,7 +53,7 @@ object LockedMerge {
 
     private class Named(val field: MergedField<String>, val entry: DrugEntry?, val source: ScanSource, val formAmbiguous: Boolean)
 
-    private fun identity(e: DrugEntry) = DrugMatcher.tokens(e.name).joinToString(" ") + "|" + e.strength + e.unit
+    private fun identity(e: DrugEntry) = DrugMatcher.tokens(e.name).joinToString(" ") + "|" + e.strengthKey
 
     private fun sourceOf(m: DrugMatch) = if (m.source == MatchSource.NDC_ANCHOR) ScanSource.NDC_ANCHOR else ScanSource.DRUG_MATCH
 

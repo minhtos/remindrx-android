@@ -168,7 +168,9 @@ object ScanMerger {
                 candidates = listOf(Candidate(cv, ScanSource.LIVE_SCAN, cLines.take(MAX_LINES)), Candidate(pv, ScanSource.LABEL_SCAN, pLines.take(MAX_LINES))),
             )
         }
-        val value = cv ?: pv ?: return MergedField.missing()
+        // A partial reading ("0.8 mg") never beats the fuller one ("28-0.8 mg"); otherwise the live read wins as before.
+        val fuller = (DrugMatcher.parseComponents(pv.orEmpty())?.size ?: 0) > (DrugMatcher.parseComponents(cv.orEmpty())?.size ?: 0)
+        val value = (if (fuller) pv else cv) ?: cv ?: pv ?: return MergedField.missing()
         val sources = listOfNotNull(ScanSource.LIVE_SCAN.takeIf { cv != null }, ScanSource.LABEL_SCAN.takeIf { pv != null })
         val matched = match.entry?.takeIf { match.confidence == MatchConfidence.CONFIDENT }
         if (matched != null && !sameStrength(value, matched.strengthText)) {
@@ -182,9 +184,11 @@ object ScanMerger {
     }
 
     internal fun sameStrength(a: String, b: String): Boolean {
-        val pa = DrugMatcher.parseStrength(a)
-        val pb = DrugMatcher.parseStrength(b)
-        return if (pa != null && pb != null) pa.second == pb.second && Math.abs(pa.first - pb.first) < 1e-6 else a.trim().equals(b.trim(), ignoreCase = true)
+        val pa = DrugMatcher.parseComponents(a)
+        val pb = DrugMatcher.parseComponents(b)
+        if (pa == null || pb == null) return a.trim().equals(b.trim(), ignoreCase = true)
+        // Component sets: equal, or one a partial reading of the other ("0.8 mg" of "28-0.8 mg"), is the same strength.
+        return pa.all { x -> pb.any { it.matches(x) } } || pb.all { x -> pa.any { it.matches(x) } }
     }
 
     /** Parsed form (the dose unit, "1 capsule" -> "capsule") wins; a confident match fills a missing one only if strength agrees. */

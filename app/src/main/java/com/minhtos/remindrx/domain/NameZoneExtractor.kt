@@ -20,7 +20,10 @@ data class NameCandidate(val name: String, val strength: String? = null, val for
  */
 object NameZoneExtractor {
     // The number may carry OCR confusables (O/o, I/l) so a noisy "5OO MG" still anchors its line; such a strength is never reported.
-    private val strengthToken = Regex("(?<![\\w.])([0-9OoIl][0-9OoIl.]*)\\s?(mcg|mg|ml|iu|units?|g|%)(?![a-z])", RegexOption.IGNORE_CASE)
+    // A multi-component strength ("28-0.8MG", "10/25 MG") anchors exactly like a single one; its number group spans all components.
+    private const val NUM = "[0-9OoIl][0-9OoIl.]*"
+    private val strengthToken = Regex("(?<![\\w.])($NUM(?:\\s?[-/]\\s?$NUM)*)\\s?(mcg|mg|ml|iu|units?|g|%)(?![a-z])", RegexOption.IGNORE_CASE)
+    private val componentSplit = Regex("\\s?[-/]\\s?")
     private val bareNumber = Regex("\\d+(?:\\.\\d+)?")
     private val UNIT_TOKENS = setOf("mg", "mcg", "ml", "iu", "g", "unit", "units")
     private val cleanNumber = Regex("\\d+(?:\\.\\d+)?")
@@ -112,8 +115,10 @@ object NameZoneExtractor {
 
     private fun strengthOf(m: MatchResult): String? {
         val unit = m.groupValues[2].lowercase().let { if (it == "unit") "units" else it }
-        if (unit == "%" || !cleanNumber.matches(m.groupValues[1])) return null
-        return "${m.groupValues[1]} $unit"
+        val parts = m.groupValues[1].split(componentSplit)
+        if (unit == "%" || !parts.all { cleanNumber.matches(it) }) return null
+        // The label's own string: separators kept as printed, spaces around them dropped ("10 / 25" -> "10/25").
+        return "${m.groupValues[1].replace(Regex("\\s+"), "")} $unit"
     }
 
     private fun formOf(line: String): String? = when {

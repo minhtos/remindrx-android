@@ -250,13 +250,27 @@ object LabelParser {
     // A strength number may carry OCR confusables (O/o, I/l); those are detected and left blank, never repaired.
     private val strengthToken = Regex("\\b([0-9OoIl][0-9OoIl.]*)\\s?(mcg|mg|ml|g|iu|units?)\\b", RegexOption.IGNORE_CASE)
     private val cleanNumber = Regex("\\d+(?:\\.\\d+)?")
+    // Multi-component strength ("28-0.8MG", "10/25 MG", "10 - 25 mg"): clean numbers joined by - or /, one shared unit.
+    private val multiStrength = Regex("(?<![\\w.])(\\d+(?:\\.\\d+)?(?:\\s?[-/]\\s?\\d+(?:\\.\\d+)?)+)\\s?(mcg|mg|ml|g|iu|units?)\\b", RegexOption.IGNORE_CASE)
+    // A single token glued to a number by - or / is the tail of a multi-component strength that did not parse cleanly.
+    private val joinedToNumber = Regex("[0-9OoIl.]\\s?[-/]\\s?$")
 
-    /** Strength: the first strength line, unchanged. Name: the label's name zone ([NameZoneExtractor]), never the directions. */
+    /**
+     * Strength: the first strength line, unchanged; a multi-component strength keeps every component and the label's own
+     * separators ("28-0.8 mg"). Name: the label's name zone ([NameZoneExtractor]), never the directions.
+     */
     private fun nameAndStrength(lines: List<String>): Pair<String, String> {
         var strength = ""
         for (line in lines.filter { !skip.containsMatchIn(it) }) {
             val m = strengthToken.find(line) ?: continue
-            strength = if (cleanNumber.matches(m.groupValues[1])) "${m.groupValues[1]} ${m.groupValues[2].lowercase()}" else ""
+            val multi = multiStrength.find(line)?.takeIf { it.range.last == m.range.last }
+            strength = when {
+                multi != null -> "${multi.groupValues[1].replace(Regex("\\s+"), "")} ${multi.groupValues[2].lowercase()}"
+                // Never report the last component alone ("28-O.8MG" must not read as 0.8 mg).
+                joinedToNumber.containsMatchIn(line.substring(0, m.range.first)) -> ""
+                cleanNumber.matches(m.groupValues[1]) -> "${m.groupValues[1]} ${m.groupValues[2].lowercase()}"
+                else -> ""
+            }
             break
         }
         val name = NameZoneExtractor.bestName(lines.joinToString("\n"), strength.ifEmpty { null })?.let(::titleCase).orEmpty()
