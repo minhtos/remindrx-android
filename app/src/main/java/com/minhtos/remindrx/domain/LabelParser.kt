@@ -313,12 +313,27 @@ object LabelParser {
      * Only when no explicit form is present does the pharmacy "#100" convention apply ([hashQuantity]).
      */
     private fun quantity(text: String, lines: List<String>): Int? =
-        Regex("\\b(?:qty|quantity|disp(?:ense[ds]?)?)\\b\\s*[:#.]?\\s*(\\d{1,4})\\b", RegexOption.IGNORE_CASE)
-            .find(text.replace('\n', ' '))?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+        explicitQuantity.find(text.replace('\n', ' '))?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
             ?: hashQuantity(lines)?.first
 
-    // "#100" / "# 100": a bare # then an integer, not glued to a word, not the start of a dash/dot group (phone, code).
-    private val hashToken = Regex("(?<![\\w#])#\\s?(\\d{1,4})(?![\\w]|[-./]\\d)")
+    private val explicitQuantity = Regex("\\b(?:qty|quantity|disp(?:ense[ds]?)?)\\b\\s*[:#.]?\\s*(\\d{1,4})\\b", RegexOption.IGNORE_CASE)
+
+    /**
+     * Days-supply lattice for the ambiguous "#" shorthand: any count up to 30, 100, or a multiple of 30 up to 360.
+     * An off-lattice count in 31..1000 is still read but asks for a closer look. An explicit "Qty 47" is the pharmacy
+     * stating the count and is never flagged: [value] counts as explicit when one of its supporting [lines] says it that way.
+     */
+    fun quantityNeedsLook(value: Int, lines: List<String>): Boolean {
+        if (value <= 30 || value == 100 || (value <= 360 && value % 30 == 0)) return false
+        return lines.none { l -> explicitQuantity.findAll(l).any { it.groupValues[1].toIntOrNull() == value } }
+    }
+
+    // "#100" / "# 100": a bare # then an integer, not glued to a word or a hyphen/slash chain before it, and not followed
+    // by a word or a dash/dot/slash group ("#10-3296", "#100-AB": store numbers, phone, code).
+    private val hashToken = Regex("(?<![\\w#\\-/])#\\s?(\\d{1,4})(?!\\w|[-./]\\w)")
+    // "Rx#1234567", "Rx: # 1234567 - 26": the prescription number, never a quantity (including the "- xx" suffix forms).
+    private val rxNumber = Regex("\\brx\\s*[:.]?\\s*#?\\s*\\d{1,10}(?:\\s*-\\s*\\d{1,3})?", RegexOption.IGNORE_CASE)
+    private val rxGoverned = Regex("\\brx\\s*[:.]?\\s*$", RegexOption.IGNORE_CASE)
     private val dispLine = Regex("\\bdisp(?:ense[ds]?)?\\b", RegexOption.IGNORE_CASE)
     private val addressLine = Regex(
         "\\b(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|court|hwy|suite|ste|apt|unit|po box|box)\\b|\\b\\d{5}(?:-\\d{4})?\\b",
@@ -329,14 +344,20 @@ object LabelParser {
     /**
      * The "#100" quantity convention: a #<int> (1..1000) counts only on the drug-name line (a line holding a strength),
      * the line directly above or below it, or a "Disp" line. Furniture lines (phone, date, Rx/Qty, pharmacy) and address
-     * lines never qualify. Two different qualifying values are ambiguous and read as nothing. Returns (value, line index).
+     * lines never qualify; neither does a hyphenated pair ("#10-3296"), a # inside a longer chain, or an Rx-governed #
+     * (the prescription number). Two different qualifying values are ambiguous and read as nothing. Returns (value, line index).
      */
     internal fun hashQuantity(lines: List<String>): Pair<Int, Int>? {
         val nameLines = lines.indices.filter { !skip.containsMatchIn(lines[it]) && !NameZoneExtractor.isFurniture(lines[it]) && strengthToken.containsMatchIn(lines[it]) }
         val near = nameLines.flatMap { listOf(it - 1, it, it + 1) }.toSet()
         val found = lines.indices.filter { i -> i in near || dispLine.containsMatchIn(lines[i]) }
             .filter { i -> !NameZoneExtractor.isFurniture(lines[i]) && !addressLine.containsMatchIn(lines[i]) }
-            .flatMap { i -> hashToken.findAll(lines[i]).mapNotNull { m -> m.groupValues[1].toInt().takeIf { it in 1..MAX_HASH_QUANTITY }?.let { it to i } } }
+            .flatMap { i ->
+                val rx = rxNumber.findAll(lines[i]).map { it.range }.toList()
+                hashToken.findAll(lines[i])
+                    .filter { m -> rx.none { m.range.first in it } && !rxGoverned.containsMatchIn(lines[i].substring(0, m.range.first)) }
+                    .mapNotNull { m -> m.groupValues[1].toInt().takeIf { it in 1..MAX_HASH_QUANTITY }?.let { it to i } }
+            }
         return found.takeIf { f -> f.map { it.first }.distinct().size == 1 }?.first()
     }
 

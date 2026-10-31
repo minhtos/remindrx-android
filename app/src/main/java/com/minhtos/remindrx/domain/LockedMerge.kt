@@ -45,7 +45,7 @@ object LockedMerge {
                 note = { "The label scan read this as ${Summary.mealLabel(it).lowercase()}." },
             ),
             timeHint = overlay(locked.timeHint, check.timeHint, safety = false, same = { a, b -> a == b }, note = { "The label scan read a different time of day." }),
-            quantity = overlay(locked.quantity, check.quantity, safety = true, same = { a, b -> a == b }),
+            quantity = ScanMerger.lattice(overlay(locked.quantity, check.quantity, safety = true, same = { a, b -> a == b })),
         )
     }
 

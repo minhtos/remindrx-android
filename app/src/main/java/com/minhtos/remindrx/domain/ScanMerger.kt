@@ -184,6 +184,7 @@ object ScanMerger {
     }
 
     internal fun sameStrength(a: String, b: String): Boolean {
+        if (a.isBlank() || b.isBlank()) return true // a class entry with no strength components cannot contradict a read strength
         val pa = DrugMatcher.parseComponents(a)
         val pb = DrugMatcher.parseComponents(b)
         if (pa == null || pb == null) return a.trim().equals(b.trim(), ignoreCase = true)
@@ -248,6 +249,7 @@ object ScanMerger {
             MergedField(value, FieldStatus.CLEAN, sources, lines, tier = tier)
         }
 
+    const val OFF_LATTICE_NOTE = "This count came from a \"#\" mark and is not a usual days' supply. Check the quantity on your bottle."
     const val VARYING_DOSE_NOTE = "The amount differs between the times of day on this label. Enter the amount for each time from your bottle."
 
     const val BARE_DAILY_NOTE = "Only the word \"daily\" was read. A missing \"twice\" or \"three times\" would look the same, so check how often on your bottle."
@@ -290,7 +292,17 @@ object ScanMerger {
         }
     }
 
-    private fun quantity(c: Int?, p: Int?, cLines: List<String>, pLines: List<String>): MergedField<Int> {
+    private fun quantity(c: Int?, p: Int?, cLines: List<String>, pLines: List<String>): MergedField<Int> =
+        lattice(quantityRead(c, p, cLines, pLines))
+
+    /** A settled quantity that rests on the "#" shorthand and sits off the days-supply lattice asks for a closer look. */
+    fun lattice(f: MergedField<Int>): MergedField<Int> {
+        val v = f.value ?: return f
+        if (f.flag != null || !LabelParser.quantityNeedsLook(v, f.lines)) return f
+        return f.copy(status = FieldStatus.FLAGGED, flag = FieldFlag.NEEDS_CLOSER_LOOK, note = OFF_LATTICE_NOTE)
+    }
+
+    private fun quantityRead(c: Int?, p: Int?, cLines: List<String>, pLines: List<String>): MergedField<Int> {
         val lines = (cLines + pLines).distinct().take(MAX_LINES)
         return when {
             c != null && p != null && c != p -> MergedField(
