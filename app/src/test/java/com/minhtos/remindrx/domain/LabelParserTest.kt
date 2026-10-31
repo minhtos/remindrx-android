@@ -359,6 +359,40 @@ class LabelParserTest {
         assertTrue(LabelParser.quantityNeedsLook(47, listOf("Disp:47/21/26")))
     }
 
+    // ---- # zone extends to the lines directly above/below a Disp line ----
+
+    @Test
+    fun hashDirectlyAboveDispReadsWhenNameIsNotAdjacent() {
+        val text = "DRUGNAME 10 MG\nPATIENT NAME\nTAKE ONE TABLET BY MOUTH\n#100\nDisp:04/21/26"
+        assertEquals(100, LabelParser.parse(text, today).quantity)
+    }
+
+    @Test
+    fun hashDirectlyBelowDispReads() {
+        val text = "DRUGNAME 10 MG\nPATIENT NAME\nTAKE ONE TABLET BY MOUTH\nDisp:04/21/26\n#100"
+        assertEquals(100, LabelParser.parse(text, today).quantity)
+    }
+
+    @Test
+    fun hashTwoLinesFromDispAndOutsideNameZoneIsIgnored() {
+        val text = "DRUGNAME 10 MG\nPATIENT NAME\nTAKE ONE TABLET BY MOUTH\n#100\nNO REFILLS LEFT\nDisp:04/21/26"
+        assertNull(LabelParser.parse(text, today).quantity)
+    }
+
+    @Test
+    fun differentHashValuesAcrossNameAndDispZonesAreAmbiguous() {
+        val text = "DRUGNAME 10 MG\n#60\nPATIENT NAME\nTAKE ONE TABLET BY MOUTH\n#100\nDisp:04/21/26"
+        assertNull(LabelParser.parse(text, today).quantity)
+    }
+
+    @Test
+    fun rxGovernedHashOnDispAdjacentLineIsRejected() {
+        val text = "DRUGNAME 10 MG\nPATIENT NAME\nTAKE ONE TABLET BY MOUTH\nRx: #100\nDisp:04/21/26"
+        assertNull(LabelParser.parse(text, today).quantity)
+        val governed = "DRUGNAME 10 MG\nPATIENT NAME\nTAKE ONE TABLET BY MOUTH\nRx # 0000100\nDisp:04/21/26"
+        assertNull(LabelParser.parse(governed, today).quantity)
+    }
+
     @Test
     fun rxNumberIsNotQuantity() {
         assertNull(LabelParser.parse("RX#: 0355306 -42", today).quantity)
