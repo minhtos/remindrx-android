@@ -198,13 +198,14 @@ object LabelParser {
 
     /** Strength: the first strength line, unchanged. Name: the label's name zone ([NameZoneExtractor]), never the directions. */
     private fun nameAndStrength(lines: List<String>): Pair<String, String> {
-        val name = NameZoneExtractor.bestName(lines.joinToString("\n"))?.let(::titleCase).orEmpty()
+        var strength = ""
         for (line in lines.filter { !skip.containsMatchIn(it) }) {
             val m = strengthToken.find(line) ?: continue
-            val strength = if (cleanNumber.matches(m.groupValues[1])) "${m.groupValues[1]} ${m.groupValues[2].lowercase()}" else ""
-            return name to strength
+            strength = if (cleanNumber.matches(m.groupValues[1])) "${m.groupValues[1]} ${m.groupValues[2].lowercase()}" else ""
+            break
         }
-        return name to ""
+        val name = NameZoneExtractor.bestName(lines.joinToString("\n"), strength.ifEmpty { null })?.let(::titleCase).orEmpty()
+        return name to strength
     }
 
     private fun titleCase(s: String) = s.lowercase().split(" ").filter { it.isNotEmpty() }.joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }

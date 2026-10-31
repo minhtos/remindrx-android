@@ -229,8 +229,8 @@ class DrugMatcher(private val db: DrugDatabase) {
         }
 
         /** The name-zone candidates of one OCR text as a voting source; a text with no name zone yields a source that abstains. */
-        fun sourceOf(text: String, weight: Double = 1.0): Source {
-            val candidates = NameZoneExtractor.candidates(text)
+        fun sourceOf(text: String, weight: Double = 1.0, knownStrength: String? = null): Source {
+            val candidates = NameZoneExtractor.candidates(text, knownStrength)
             return Source(
                 candidates.map { it.name }, weight,
                 candidates.mapNotNull { c -> c.strength?.let { c.name.lowercase() to it } }.toMap(),

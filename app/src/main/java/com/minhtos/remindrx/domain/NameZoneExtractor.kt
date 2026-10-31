@@ -14,11 +14,15 @@ data class NameCandidate(val name: String, val strength: String? = null, val for
  *   none (the line starts with the strength) the line above is read instead.
  * - Decontaminate: curved-label OCR merges neighbouring print lines, so directions/frequency words are removed from
  *   a candidate wherever they sit. A candidate with nothing left abstains.
+ * - Bare-number anchor: a line ending in a bare number whose unit sits on another line ("OXYCYCLINE MONO 100") also
+ *   anchors, but only when that number is the known strength, or (strength unknown) the next line opens with a unit/form word.
  * - Furniture lines (phones, dates, Rx/Qty, pharmacy text, warnings/disposal) are never candidates.
  */
 object NameZoneExtractor {
     // The number may carry OCR confusables (O/o, I/l) so a noisy "5OO MG" still anchors its line; such a strength is never reported.
     private val strengthToken = Regex("(?<![\\w.])([0-9OoIl][0-9OoIl.]*)\\s?(mcg|mg|ml|iu|units?|g|%)(?![a-z])", RegexOption.IGNORE_CASE)
+    private val bareNumber = Regex("\\d+(?:\\.\\d+)?")
+    private val UNIT_TOKENS = setOf("mg", "mcg", "ml", "iu", "g", "unit", "units")
     private val cleanNumber = Regex("\\d+(?:\\.\\d+)?")
 
     private fun anchor(line: String) = strengthToken.findAll(line).firstOrNull { m -> m.groupValues[1].any { it.isDigit() } }
@@ -48,12 +52,18 @@ object NameZoneExtractor {
 
     fun isFurniture(line: String) = furniture.any { it.containsMatchIn(line) }
 
-    fun candidates(text: String): List<NameCandidate> {
+    /** [knownStrength] is the label's parsed strength ("100 mg") when known; it lets a bare number anchor a name line. */
+    fun candidates(text: String, knownStrength: String? = null): List<NameCandidate> {
         val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val known = knownStrength?.let(DrugMatcher::parseStrength)
         val out = mutableListOf<NameCandidate>()
         for ((i, line) in lines.withIndex()) {
             if (isFurniture(line)) continue
-            val m = anchor(line) ?: continue
+            val m = anchor(line)
+            if (m == null) {
+                bareNumberCandidate(line, lines.getOrNull(i + 1), known)?.let { out += it }
+                continue
+            }
             val strength = strengthOf(m)
             val form = formOf(line)
             var before = alphaTokens(line.substring(0, m.range.first))
@@ -62,15 +72,38 @@ object NameZoneExtractor {
                 val above = lines.getOrNull(i - 1)?.takeIf { !isFurniture(it) && anchor(it) == null } ?: continue
                 before = alphaTokens(above)
             }
-            val name = before.filter { it.lowercase() !in DIRECTION_TOKENS && it.lowercase() !in FORM_TOKENS }.joinToString(" ").uppercase()
+            val name = cleanName(before)
             if (name.isNotEmpty()) out += NameCandidate(name, strength, form)
         }
         return out
     }
 
+    /**
+     * Unit-split strength: OCR put the number at the end of the name line and the unit on another line ("OXYCYCLINE MONO 100").
+     * The last token must be a bare number equal to the known strength value; when no strength is known, the next line
+     * must open with a unit or form word. Any other bare number (quantity, date piece) anchors nothing.
+     */
+    private fun bareNumberCandidate(line: String, next: String?, known: Pair<Double, String>?): NameCandidate? {
+        val tokens = line.split(Regex("\\s+"))
+        val number = tokens.last().takeIf { bareNumber.matches(it) } ?: return null
+        val strength = if (known != null) {
+            if (Math.abs(number.toDouble() - known.first) >= 1e-6) return null
+            "$number ${known.second}"
+        } else {
+            val first = next?.split(Regex("\\s+"))?.first()?.lowercase()?.trim { !it.isLetter() }
+            if (first == null || (first !in UNIT_TOKENS && first !in FORM_TOKENS)) return null
+            null
+        }
+        val name = cleanName(alphaTokens(tokens.dropLast(1).joinToString(" ")))
+        return if (name.isEmpty()) null else NameCandidate(name, strength, formOf(line))
+    }
+
+    private fun cleanName(tokens: List<String>) =
+        tokens.filter { it.lowercase() !in DIRECTION_TOKENS && it.lowercase() !in FORM_TOKENS }.joinToString(" ").uppercase()
+
     /** Most frequent candidate name over the whole text; ties go to the longest. Null when the text has no name zone. */
-    fun bestName(text: String): String? =
-        candidates(text).groupingBy { it.name }.eachCount().entries
+    fun bestName(text: String, knownStrength: String? = null): String? =
+        candidates(text, knownStrength).groupingBy { it.name }.eachCount().entries
             .maxWithOrNull(compareBy({ it.value }, { it.key.length }))?.key
 
     private fun alphaTokens(s: String): List<String> =

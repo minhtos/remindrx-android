@@ -24,11 +24,11 @@ object RotateScan {
             c.isNotBlank() && p.isNotBlank() && !c.equals(p, ignoreCase = true) -> null
             else -> c.ifBlank { p }.ifBlank { null }
         }
-        val zoneForms = (frameTexts + listOfNotNull(panoramaText)).flatMap { NameZoneExtractor.candidates(it) }.mapNotNull { it.form }
+        val zoneForms = (frameTexts + listOfNotNull(panoramaText)).flatMap { NameZoneExtractor.candidates(it, strength) }.mapNotNull { it.form }
         val formHint = DrugMatcher.formHintOf(consensus?.parsed?.doseText.orEmpty(), panorama?.doseText.orEmpty())
             ?: DrugMatcher.formHintOf(*zoneForms.toTypedArray())
         val sources = frameSources +
-            listOfNotNull(panoramaText?.takeIf { it.isNotBlank() }?.let { DrugMatcher.sourceOf(it, DrugMatcher.PANORAMA_WEIGHT) })
+            listOfNotNull(panoramaText?.takeIf { it.isNotBlank() }?.let { DrugMatcher.sourceOf(it, DrugMatcher.PANORAMA_WEIGHT, strength) })
         return matcher.match(sources, strength, formHint, frameTexts + listOfNotNull(panoramaText))
     }
 
