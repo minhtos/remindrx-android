@@ -128,6 +128,7 @@ class DrugMatcher(private val db: DrugDatabase) {
         val cache = HashMap<String, Map<String, Scored>>()
         val voteWeight = HashMap<String, Double>()
         val aggregate = HashMap<String, Double>()
+        val supportTokens = HashMap<String, MutableSet<String>>()
         var cast = 0.0
         var allWeight = 0.0
         for (source in sources) {
@@ -146,6 +147,7 @@ class DrugMatcher(private val db: DrugDatabase) {
                 if (top.score < MIN_VOTE_SCORE) continue
                 val v = w * top.score
                 voteWeight[top.identity] = (voteWeight[top.identity] ?: 0.0) + v
+                supportTokens.getOrPut(top.identity) { HashSet() }.addAll(tokens(f))
                 cast += v
             }
         }
@@ -158,7 +160,11 @@ class DrugMatcher(private val db: DrugDatabase) {
         val margin = aggWinner - aggRival
         val pick = pickEntry(identityEntries(winner, pool), hint)
         val runnerUp = rival?.let { r -> pickEntry(identityEntries(r.key, pool), hint).entry }
-        val confident = share >= MIN_SHARE && margin >= MIN_MARGIN && aggWinner >= MIN_AGGREGATE
+        // A strength-unconstrained winner can never be pruned by a strength, so sole survival proves nothing: it needs its whole name.
+        val nameCovered = pick.entry.components.isNotEmpty() || prepared[identityEntries(winner, pool).first()].tokens.all { et ->
+            supportTokens[winner].orEmpty().any { tokenSim(it, et) >= JW_FLOOR }
+        }
+        val confident = share >= MIN_SHARE && margin >= MIN_MARGIN && aggWinner >= MIN_AGGREGATE && nameCovered
         return DrugMatch(
             confidence = if (confident) MatchConfidence.CONFIDENT else MatchConfidence.NONE,
             entry = if (confident) pick.entry else null,
