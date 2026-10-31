@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -49,6 +50,7 @@ import com.minhtos.remindrx.domain.ConsensusResult
 import com.minhtos.remindrx.domain.DrugMatch
 import com.minhtos.remindrx.domain.DrugMatcher
 import com.minhtos.remindrx.domain.LockedState
+import com.minhtos.remindrx.domain.MatchSnapshot
 import com.minhtos.remindrx.domain.SessionLocks
 import com.minhtos.remindrx.domain.PanoramaStatus
 import com.minhtos.remindrx.domain.Gray
@@ -221,8 +223,8 @@ fun RotateScan(onDone: (RotateScanResult) -> Unit, onCancel: () -> Unit, onFaile
                         Text("Frames read: ${result.acceptedFrames}", style = MaterialTheme.typography.bodyMedium)
                         Text("${elapsed}s", style = MaterialTheme.typography.bodyMedium)
                     }
-                    Text(matchLine(drugMatch), style = MaterialTheme.typography.titleSmall)
-                    ConsensusRows(result)
+                    Text(matchLine(locked.snapshot, drugMatch), style = MaterialTheme.typography.titleSmall)
+                    ConsensusRows(result, locked)
                     if (incompletePrompt) {
                         Text(INCOMPLETE_PROMPT, style = MaterialTheme.typography.bodyLarge)
                         Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Gap), modifier = Modifier.fillMaxWidth()) {
@@ -261,34 +263,38 @@ private fun stateLine(state: StitchState) = when (state) {
     StitchState.PARTIAL -> "Stopped with what was captured"
 }
 
-private fun matchLine(m: DrugMatch?): String = when {
+/** The session's best snapshot leads once there is one; the live computation's weak/strong wording covers the time before. */
+private fun matchLine(snapshot: MatchSnapshot?, m: DrugMatch?): String = when {
+    snapshot != null && snapshot.confident -> "Medication match: ${snapshot.entry.displayName} ${snapshot.entry.strengthText} — locked"
+    snapshot != null -> "Best match so far: ${snapshot.entry.displayName} ${snapshot.entry.strengthText} — keep rotating to confirm"
     m?.confidence == MatchConfidence.CONFIDENT && m.entry != null -> "Medication match: ${m.entry.displayName} ${m.entry.strengthText} — strong"
     m?.leader != null -> "Medication match: ${m.leader.displayName} ${m.leader.strengthText} — weak, keep rotating"
     else -> "Medication match: looking…"
 }
 
 @Composable
-private fun ConsensusRows(result: ConsensusResult) {
+private fun ConsensusRows(result: ConsensusResult, locked: LockedState) {
     val p = result.parsed
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Gap)) {
-        FieldRow("Strength", p.strength.ifBlank { null }, result, listOf(ConsensusField.STRENGTH))
-        FieldRow("Directions", directions(p), result, listOf(ConsensusField.FREQUENCY, ConsensusField.DOSE_TEXT, ConsensusField.MEAL_RELATION))
-        FieldRow("Quantity", p.quantity?.toString(), result, listOf(ConsensusField.QUANTITY))
+        FieldRow("Strength", (locked.strength?.value ?: p.strength).ifBlank { null }, result, listOf(ConsensusField.STRENGTH), locked.strength != null)
+        // A locked field shows its locked value, not whatever the consensus says now.
+        FieldRow("Directions", directions(p, locked), result, listOf(ConsensusField.FREQUENCY, ConsensusField.DOSE_TEXT, ConsensusField.MEAL_RELATION), locked.frequency != null && locked.doseText != null)
+        FieldRow("Quantity", (locked.quantity?.value ?: p.quantity)?.toString(),result, listOf(ConsensusField.QUANTITY), locked.quantity != null)
     }
 }
 
-private fun directions(p: ParsedLabel): String? {
+private fun directions(p: ParsedLabel, locked: LockedState): String? {
     val parts = listOfNotNull(
-        p.doseText.ifBlank { null },
-        p.frequency?.let { Summary.frequencyLabel(it).lowercase() },
-        p.mealRelation.takeIf { it != com.minhtos.remindrx.domain.MealRelation.NONE }?.let { Summary.mealLabel(it).lowercase() },
+        (locked.doseText?.value ?: p.doseText).ifBlank { null },
+        (locked.frequency?.value ?: p.frequency)?.let { Summary.frequencyLabel(it).lowercase() },
+        (locked.mealRelation?.value ?: p.mealRelation).takeIf { it != com.minhtos.remindrx.domain.MealRelation.NONE }?.let { Summary.mealLabel(it).lowercase() },
     )
     return parts.joinToString(", ").ifEmpty { null }
 }
 
 /** One row: label, current value, a check once every field it covers is stable, and the weakest winner's vote share. */
 @Composable
-private fun FieldRow(label: String, value: String?, result: ConsensusResult, fields: List<ConsensusField>) {
+private fun FieldRow(label: String, value: String?, result: ConsensusResult, fields: List<ConsensusField>, locked: Boolean) {
     val votes = fields.map { result.vote(it) }.filter { it.votes > 0 }
     // Meal relation is optional evidence; the row is stable when its required fields are.
     val required = fields.filter { it != ConsensusField.MEAL_RELATION }
@@ -297,7 +303,13 @@ private fun FieldRow(label: String, value: String?, result: ConsensusResult, fie
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Gap), modifier = Modifier.fillMaxWidth()) {
         Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(0.3f))
         Text(value ?: "—", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(0.5f))
-        if (stable) Icon(Icons.Filled.Check, contentDescription = "Stable")
-        Text(share ?: "", style = MaterialTheme.typography.bodyMedium)
+        // Locked is icon + text, never colour alone; it replaces the plain check and the vote share (the value no longer moves).
+        if (locked) {
+            Icon(Icons.Filled.Lock, contentDescription = null)
+            Text("Locked", style = MaterialTheme.typography.labelLarge)
+        } else {
+            if (stable) Icon(Icons.Filled.Check, contentDescription = "Stable")
+            Text(share ?: "", style = MaterialTheme.typography.bodyMedium)
+        }
     }
 }
