@@ -99,13 +99,14 @@ class LockedMergeTest {
         assertEquals(listOf(LabelField.STRENGTH), m.disputed)
     }
 
-    @Test fun `frequency disagreement against the final consensus is disputed with tiers and origins`() {
+    // Re-based: the check read used to be ANCHORED against an EXPLICIT lock; unequal tiers now resolve by tier, so the dispute needs equal tiers.
+    @Test fun `frequency disagreement at the same tier against the final consensus is disputed with tiers and origins`() {
         val locked = LockedState(frequency = FieldLock(FrequencyKind.TWICE_DAILY, tier = FrequencyEvidence.EXPLICIT_COUNT))
-        val m = merge(locked, read(freq = FrequencyKind.ONCE_DAILY, tier = FrequencyEvidence.ANCHORED_DAILY))
+        val m = merge(locked, read(freq = FrequencyKind.ONCE_DAILY, tier = FrequencyEvidence.EXPLICIT_COUNT))
         assertEquals(FieldStatus.DISPUTED, m.frequency.status)
         assertEquals(listOf(FrequencyKind.TWICE_DAILY, FrequencyKind.ONCE_DAILY), m.frequency.candidates.map { it.value })
         assertEquals(listOf(ScanSource.LOCKED, ScanSource.CHECK), m.frequency.candidates.map { it.source })
-        assertEquals(listOf(FrequencyEvidence.EXPLICIT_COUNT, FrequencyEvidence.ANCHORED_DAILY), m.frequency.candidates.map { it.tier })
+        assertEquals(listOf(FrequencyEvidence.EXPLICIT_COUNT, FrequencyEvidence.EXPLICIT_COUNT), m.frequency.candidates.map { it.tier })
     }
 
     @Test fun `dose and quantity disagreements are disputed`() {

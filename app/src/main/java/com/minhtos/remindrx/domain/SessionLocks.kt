@@ -24,6 +24,8 @@ data class LockedState(
     val strength: FieldLock<String>? = null,
     val doseText: FieldLock<String>? = null,
     val frequency: FieldLock<FrequencyKind>? = null,
+    /** A bare-"daily" winner: displayed, upgradable by stronger evidence, never locked. Null once [frequency] locks. */
+    val provisionalFrequency: FieldLock<FrequencyKind>? = null,
     val mealRelation: FieldLock<MealRelation>? = null,
     val timeHint: FieldLock<TimeHint>? = null,
     val quantity: FieldLock<Int>? = null,
@@ -35,7 +37,8 @@ data class LockedState(
 
 /**
  * Session lock-in. Fed at the live cadence: [observe] after every accepted frame, [offer] with every live drug-match
- * computation. A consensus field locks the first time the consensus marks it stable and never changes afterwards.
+ * computation. A consensus field locks the first time the consensus marks it stable and never changes afterwards;
+ * the frequency locks only on an EXPLICIT_COUNT or ANCHORED_DAILY win, a BARE_DAILY win stays provisional.
  * The match keeps its BEST snapshot: CONFIDENT outranks leader-only, a higher aggregate wins within a tier, an exact
  * tie goes to the later snapshot. Any non-null leader is lockable; the 0.6 aggregate gate lives in the matcher's
  * CONFIDENT call only. One instance per scan session. Pure Kotlin; methods are synchronized because frames and the
@@ -58,10 +61,17 @@ class SessionLocks {
             next = next.copy(doseText = FieldLock(p.doseText, s.directions))
             ScanMerger.formOfDose(p.doseText)?.let { next = next.copy(form = FieldLock(it, s.directions)) }
         }
-        if (next.frequency == null && stable(ConsensusField.FREQUENCY) && p.frequency != null) {
-            // A frequency with no recorded tier is bare, as in the merger: the weakest, so the one that asks for a look.
+        if (next.frequency == null && p.frequency != null) {
+            // The consensus value already comes from the strongest tier present. A frequency with no recorded tier is bare.
             val tier = p.frequencyEvidence.takeIf { it != FrequencyEvidence.NONE } ?: FrequencyEvidence.BARE_DAILY
-            next = next.copy(frequency = FieldLock(p.frequency, s.directions, tier))
+            val reading = FieldLock(p.frequency, s.directions, tier)
+            next = when {
+                // Only an explicit count or an anchored daily locks; a bare "daily" never does.
+                tier != FrequencyEvidence.BARE_DAILY && stable(ConsensusField.FREQUENCY) -> next.copy(frequency = reading, provisionalFrequency = null)
+                // A bare winner is shown and stays upgradable; anything stronger that has not settled yet is simply not provisional.
+                tier == FrequencyEvidence.BARE_DAILY -> next.copy(provisionalFrequency = reading)
+                else -> next.copy(provisionalFrequency = null)
+            }
         }
         if (next.mealRelation == null && stable(ConsensusField.MEAL_RELATION) && p.mealRelation != MealRelation.NONE) {
             next = next.copy(mealRelation = FieldLock(p.mealRelation, s.directions))

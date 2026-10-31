@@ -74,14 +74,31 @@ fun NameSourceTag(merged: MergedScan) {
     }
 }
 
-/** The callout shown on the "How often?" field when the value rests on a bare "daily". */
+/**
+ * The prominent warning on the "How often?" section when the value is a provisional bare "daily" (a missing "twice"
+ * would read the same). Warning icon + title + the note, same weight as the name's best-match warning, never colour alone.
+ */
 @Composable
 fun FrequencyCallout(merged: MergedScan, draft: EntryDraft) {
-    val f = merged.frequency
     // Only while the field still holds the flagged value; once the patient picks something, it is theirs.
-    if (f.flag == FieldFlag.NEEDS_CLOSER_LOOK && draft.frequency == f.value) {
-        NoticeBanner(f.note ?: "Check how often on your bottle.", warning = true)
+    draft.frequencyWarning?.let { note ->
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer), modifier = Modifier.fillMaxWidth()) {
+            Row(modifier = Modifier.padding(Tokens.GapLarge), horizontalArrangement = Arrangement.spacedBy(Tokens.Gap), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Warning, contentDescription = "Warning", tint = MaterialTheme.colorScheme.onErrorContainer)
+                Column(verticalArrangement = Arrangement.spacedBy(Tokens.Gap)) {
+                    Text("Weak reading — check how often", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onErrorContainer)
+                    Text(note, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onErrorContainer)
+                }
+            }
+        }
     }
+}
+
+/** Under the amount field: the label gives different amounts at different times, so none was prefilled. */
+@Composable
+fun DoseCallout(merged: MergedScan) {
+    val d = merged.doseText
+    if (d.flag == FieldFlag.NEEDS_CLOSER_LOOK) NoticeBanner(d.note ?: "Check the amount on your bottle.", warning = true)
 }
 
 /** Notes on fields where the two label reads differ but the consensus value was kept. */

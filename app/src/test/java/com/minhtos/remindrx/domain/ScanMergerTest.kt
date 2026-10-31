@@ -61,13 +61,14 @@ class ScanMergerTest {
         assertEquals(TimeHint.BEDTIME, m.timeHint.value)
     }
 
-    @Test fun `explicit twice against anchored once is DISPUTED with both values and tiers`() {
-        val anchoredOnce = read(freq = FrequencyKind.ONCE_DAILY, tier = FrequencyEvidence.ANCHORED_DAILY, hint = TimeHint.MORNING)
-        val m = ScanMerger.merge(twiceExplicit, anchoredOnce, none)
+    // Re-based: was explicit twice vs ANCHORED once (a dispute). Unequal tiers now resolve by tier; the dispute needs equal tiers.
+    @Test fun `explicit twice against explicit once is DISPUTED with both values and tiers`() {
+        val explicitOnce = read(freq = FrequencyKind.ONCE_DAILY, tier = FrequencyEvidence.EXPLICIT_COUNT, hint = TimeHint.MORNING)
+        val m = ScanMerger.merge(twiceExplicit, explicitOnce, none)
         assertEquals(FieldStatus.DISPUTED, m.frequency.status)
         assertNull(m.frequency.value)
         assertEquals(listOf(FrequencyKind.TWICE_DAILY, FrequencyKind.ONCE_DAILY), m.frequency.candidates.map { it.value })
-        assertEquals(listOf(FrequencyEvidence.EXPLICIT_COUNT, FrequencyEvidence.ANCHORED_DAILY), m.frequency.candidates.map { it.tier })
+        assertEquals(listOf(FrequencyEvidence.EXPLICIT_COUNT, FrequencyEvidence.EXPLICIT_COUNT), m.frequency.candidates.map { it.tier })
         assertEquals(listOf(ScanSource.LIVE_SCAN, ScanSource.LABEL_SCAN), m.frequency.candidates.map { it.source })
         assertEquals(listOf(LabelField.FREQUENCY), m.disputed)
     }
@@ -202,7 +203,8 @@ class ScanMergerTest {
     // ---- into the draft -----------------------------------------------------------------------
 
     @Test fun `disputed fields stay empty in the draft and block continue until resolved`() {
-        val anchoredOnce = read(freq = FrequencyKind.ONCE_DAILY, tier = FrequencyEvidence.ANCHORED_DAILY)
+        // Re-based: the other read is EXPLICIT once (was ANCHORED), so the dispute still arises under tier resolution.
+        val anchoredOnce = read(freq = FrequencyKind.ONCE_DAILY, tier = FrequencyEvidence.EXPLICIT_COUNT)
         val merged = ScanMerger.merge(twiceExplicit.let { read(name = "X", strength = "100 mg", freq = FrequencyKind.TWICE_DAILY, tier = FrequencyEvidence.EXPLICIT_COUNT, qty = 28) }, anchoredOnce, confident)
         val anchors = Anchors()
         var draft = EntryDraft.fromMerged(merged, anchors)

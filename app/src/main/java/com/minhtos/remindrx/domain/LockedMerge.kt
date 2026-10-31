@@ -36,8 +36,10 @@ object LockedMerge {
             name = named.field,
             strength = strength,
             form = form,
-            frequency = overlay(locked.frequency, check.frequency, safety = true, same = { a, b -> a == b }, settle = ::settleFrequency),
-            doseText = overlay(locked.doseText, check.doseText, safety = true, same = { a, b -> a.equals(b, ignoreCase = true) }),
+            frequency = frequency(locked.frequency ?: locked.provisionalFrequency, check.frequency),
+            doseText = overlay(locked.doseText, check.doseText, safety = true, same = { a, b -> a.equals(b, ignoreCase = true) })
+                // Varying per-anchor amounts in the check read outrank any single amount the session locked earlier.
+                .let { d -> if (check.doseText.flag == FieldFlag.NEEDS_CLOSER_LOOK) check.doseText else d },
             mealRelation = overlay(
                 locked.mealRelation, check.mealRelation, safety = false, same = { a, b -> a == b },
                 note = { "The label scan read this as ${Summary.mealLabel(it).lowercase()}." },
@@ -117,6 +119,22 @@ object LockedMerge {
     private fun settleFrequency(lock: FieldLock<FrequencyKind>, check: MergedField<FrequencyKind>?): MergedField<FrequencyKind> {
         val tier = maxOf(lock.tier ?: FrequencyEvidence.BARE_DAILY, check?.tier ?: FrequencyEvidence.NONE)
         return ScanMerger.single(lock.value, tier, sourcesOf(check), linesOf(lock, check))
+    }
+
+    /**
+     * Frequency resolves by (value, tier) across the lock (or provisional bare reading) and the check read: the stronger
+     * tier wins cleanly even when the values differ; the same tier with different values is DISPUTED; the same value
+     * keeps the tier rule above, so a bare reading still asks for a closer look.
+     */
+    private fun frequency(lock: FieldLock<FrequencyKind>?, check: MergedField<FrequencyKind>): MergedField<FrequencyKind> {
+        val theirs = check.value
+        if (lock != null && theirs != null && check.status != FieldStatus.DISPUTED && lock.value != theirs) {
+            val mine = lock.tier ?: FrequencyEvidence.BARE_DAILY
+            val other = check.tier ?: FrequencyEvidence.BARE_DAILY
+            if (other > mine) return ScanMerger.single(theirs, other, listOf(checkOrigin(check)), check.lines)
+            if (mine > other) return ScanMerger.single(lock.value, mine, listOf(ScanSource.LOCKED), lock.lines)
+        }
+        return overlay(lock, check, safety = true, same = { a, b -> a == b }, settle = ::settleFrequency)
     }
 
     /**

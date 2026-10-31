@@ -127,6 +127,14 @@ data class EntryDraft(
         )
     }
 
+    /**
+     * The prominent "weak reading" warning for the frequency section: set while the field still holds a value that rests on
+     * a bare "daily" (a provisional reading). Once the patient picks something else, it is theirs and the warning goes.
+     */
+    val frequencyWarning: String?
+        get() = merged?.frequency?.takeIf { it.flag == FieldFlag.NEEDS_CLOSER_LOOK && it.value == frequency }
+            ?.let { it.note ?: "Check how often on your bottle." }
+
     fun quantityDispensed(): Double? = quantityValue?.takeIf { it > 0.0 }
 
     companion object {

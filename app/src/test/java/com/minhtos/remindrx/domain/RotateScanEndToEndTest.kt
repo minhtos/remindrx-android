@@ -81,13 +81,16 @@ class RotateScanEndToEndTest {
         assertEquals(listOf(ScanSource.LABEL_SCAN), merged.frequency.sources)
     }
 
-    @Test fun `a dropped twice on one channel becomes a dispute not a silent once`() {
+    // Re-based: a dropped "twice" on the live channel used to dispute against the panorama's TWICE. The live read is now a
+    // weaker (bare) tier, so the panorama's explicit count wins cleanly instead of asking the patient to arbitrate.
+    @Test fun `a dropped twice on one channel is outvoted by the explicit count on the other, not a silent once`() {
         val c = ScanConsensus().also { s -> frames.map { it.replace("TWICE ", "") }.forEach { s.add(it) } }
         val merged = RotateScan.combine(RealDrugs.matcher, c.result(), c.frameFragments(), c.frameTexts, panorama)
-        assertEquals(FieldStatus.DISPUTED, merged.frequency.status)
-        assertNull(merged.frequency.value)
-        assertEquals(setOf(FrequencyKind.ONCE_DAILY, FrequencyKind.TWICE_DAILY), merged.frequency.candidates.map { it.value }.toSet())
-        assertFalse(EntryDraft.fromMerged(merged, Anchors()).canContinue)
+        assertEquals(FieldStatus.CLEAN, merged.frequency.status)
+        assertEquals(FrequencyKind.TWICE_DAILY, merged.frequency.value)
+        assertEquals(FrequencyEvidence.EXPLICIT_COUNT, merged.frequency.tier)
+        assertEquals(listOf(ScanSource.LABEL_SCAN), merged.frequency.sources)
+        assertTrue(EntryDraft.fromMerged(merged, Anchors()).canContinue)
     }
 
     @Test fun `both channels dropping twice is flagged for a closer look`() {

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -278,7 +279,12 @@ private fun ConsensusRows(result: ConsensusResult, locked: LockedState) {
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Gap)) {
         FieldRow("Strength", (locked.strength?.value ?: p.strength).ifBlank { null }, result, listOf(ConsensusField.STRENGTH), locked.strength != null)
         // A locked field shows its locked value, not whatever the consensus says now.
-        FieldRow("Directions", directions(p, locked), result, listOf(ConsensusField.FREQUENCY, ConsensusField.DOSE_TEXT, ConsensusField.MEAL_RELATION), locked.frequency != null && locked.doseText != null)
+        FieldRow(
+            "Directions", directions(p, locked), result, listOf(ConsensusField.FREQUENCY, ConsensusField.DOSE_TEXT, ConsensusField.MEAL_RELATION),
+            locked.frequency != null && locked.doseText != null,
+            // A bare "daily" is shown but never locked: say so, so a missing "twice" is not mistaken for a settled reading.
+            note = if (locked.frequency == null && locked.provisionalFrequency != null) "Frequency: provisional — weak reading" else null,
+        )
         FieldRow("Quantity", (locked.quantity?.value ?: p.quantity)?.toString(),result, listOf(ConsensusField.QUANTITY), locked.quantity != null)
     }
 }
@@ -294,22 +300,26 @@ private fun directions(p: ParsedLabel, locked: LockedState): String? {
 
 /** One row: label, current value, a check once every field it covers is stable, and the weakest winner's vote share. */
 @Composable
-private fun FieldRow(label: String, value: String?, result: ConsensusResult, fields: List<ConsensusField>, locked: Boolean) {
+private fun FieldRow(label: String, value: String?, result: ConsensusResult, fields: List<ConsensusField>, locked: Boolean, note: String? = null) {
     val votes = fields.map { result.vote(it) }.filter { it.votes > 0 }
     // Meal relation is optional evidence; the row is stable when its required fields are.
     val required = fields.filter { it != ConsensusField.MEAL_RELATION }
     val stable = required.all { result.vote(it).stable }
     val share = votes.minByOrNull { it.votes }?.let { "${it.votes}/${it.frames}" }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Gap), modifier = Modifier.fillMaxWidth()) {
-        Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(0.3f))
-        Text(value ?: "—", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(0.5f))
-        // Locked is icon + text, never colour alone; it replaces the plain check and the vote share (the value no longer moves).
-        if (locked) {
-            Icon(Icons.Filled.Lock, contentDescription = null)
-            Text("Locked", style = MaterialTheme.typography.labelLarge)
-        } else {
-            if (stable) Icon(Icons.Filled.Check, contentDescription = "Stable")
-            Text(share ?: "", style = MaterialTheme.typography.bodyMedium)
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Gap), modifier = Modifier.fillMaxWidth()) {
+            Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(0.3f))
+            Text(value ?: "—", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(0.5f))
+            // Locked is icon + text, never colour alone; it replaces the plain check and the vote share (the value no longer moves).
+            if (locked) {
+                Icon(Icons.Filled.Lock, contentDescription = null)
+                Text("Locked", style = MaterialTheme.typography.labelLarge)
+            } else {
+                // A provisional reading is stable but weak: a warning, not a check.
+                if (note != null) Icon(Icons.Filled.Warning, contentDescription = "Provisional") else if (stable) Icon(Icons.Filled.Check, contentDescription = "Stable")
+                Text(share ?: "", style = MaterialTheme.typography.bodyMedium)
+            }
         }
+        if (note != null && !locked) Text(note, style = MaterialTheme.typography.bodyMedium)
     }
 }

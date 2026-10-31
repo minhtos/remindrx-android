@@ -60,19 +60,22 @@ class SessionLocksTest {
         assertEquals(30, s.locks.state().quantity?.value)
     }
 
-    @Test fun `a bare-daily frequency lock carries its tier`() {
+    // Re-based: a bare-"daily" frequency used to LOCK (carrying its tier). It is now provisional and never locks.
+    @Test fun `a bare-daily frequency stays provisional with its tier and never locks`() {
         val s = Session()
         val bare = ParsedLabel(frequency = FrequencyKind.ONCE_DAILY, frequencyEvidence = FrequencyEvidence.BARE_DAILY)
-        repeat(3) { s.frame(bare) }
-        val lock = s.locks.state().frequency
-        assertEquals(FrequencyKind.ONCE_DAILY, lock?.value)
-        assertEquals(FrequencyEvidence.BARE_DAILY, lock?.tier)
+        repeat(6) { s.frame(bare) }
+        assertNull(s.locks.state().frequency, "stable for twice the window, still not locked")
+        val provisional = s.locks.state().provisionalFrequency
+        assertEquals(FrequencyKind.ONCE_DAILY, provisional?.value)
+        assertEquals(FrequencyEvidence.BARE_DAILY, provisional?.tier)
     }
 
-    @Test fun `a frequency with no recorded tier locks as bare`() {
+    @Test fun `a frequency with no recorded tier is provisional as bare`() {
         val s = Session()
         repeat(3) { s.frame(ParsedLabel(frequency = FrequencyKind.ONCE_DAILY)) }
-        assertEquals(FrequencyEvidence.BARE_DAILY, s.locks.state().frequency?.tier)
+        assertNull(s.locks.state().frequency)
+        assertEquals(FrequencyEvidence.BARE_DAILY, s.locks.state().provisionalFrequency?.tier)
     }
 
     @Test fun `a lock keeps the supporting lines and form from when it locked`() {

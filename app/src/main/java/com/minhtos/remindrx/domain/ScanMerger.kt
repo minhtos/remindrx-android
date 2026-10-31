@@ -6,7 +6,7 @@ enum class FieldStatus { CLEAN, FLAGGED, DISPUTED, MISSING }
 
 /**
  * Why a field is not clean. CHECK_CAREFULLY: a name read from the label, not matched to the drug list.
- * NEEDS_CLOSER_LOOK: the value rests on a bare "daily". CHANNELS_DIFFER: the two reads disagree on a non-safety field.
+ * NEEDS_CLOSER_LOOK: the value rests on a bare "daily", or the dose varies between anchors. CHANNELS_DIFFER: the two reads disagree on a non-safety field.
  */
 enum class FieldFlag { CHECK_CAREFULLY, NEEDS_CLOSER_LOOK, CHANNELS_DIFFER }
 
@@ -127,7 +127,12 @@ object ScanMerger {
             strength = strength,
             form = form(c.doseText, p.doseText, match, strength.value != null && strengthAgrees),
             frequency = frequency(c, p, cs.directions, ps.directions),
-            doseText = text(c.doseText, p.doseText, cs.directions, ps.directions),
+            doseText = if (c.doseVaries || p.doseVaries) {
+                // Never flatten different per-anchor amounts to one: the field stays empty and asks for a closer look.
+                MergedField(null, FieldStatus.MISSING, lines = (cs.directions + ps.directions).distinct().take(MAX_LINES), flag = FieldFlag.NEEDS_CLOSER_LOOK, note = VARYING_DOSE_NOTE)
+            } else {
+                text(c.doseText, p.doseText, cs.directions, ps.directions)
+            },
             mealRelation = meal(c.mealRelation, p.mealRelation, cs.directions, ps.directions),
             timeHint = hint(c.timeHint, p.timeHint, cs.directions, ps.directions),
             quantity = quantity(c.quantity, p.quantity, cs.quantity, ps.quantity),
@@ -214,6 +219,9 @@ object ScanMerger {
         val pt = tierOf(p)
         return when {
             cf == null && pf == null -> MergedField.missing()
+            // Different values: the stronger evidence tier wins cleanly; only an equal tier is a dispute.
+            cf != null && pf != null && cf != pf && ct > pt -> single(cf, ct, listOf(ScanSource.LIVE_SCAN), cLines)
+            cf != null && pf != null && cf != pf && pt > ct -> single(pf, pt, listOf(ScanSource.LABEL_SCAN), pLines)
             cf != null && pf != null && cf != pf -> MergedField(
                 null, FieldStatus.DISPUTED, lines = (cLines + pLines).distinct().take(MAX_LINES),
                 candidates = listOf(Candidate(cf, ScanSource.LIVE_SCAN, cLines.take(MAX_LINES), ct), Candidate(pf, ScanSource.LABEL_SCAN, pLines.take(MAX_LINES), pt)),
@@ -227,7 +235,7 @@ object ScanMerger {
         }
     }
 
-    private fun tierOf(p: ParsedLabel) = if (p.frequency == null) FrequencyEvidence.NONE else p.frequencyEvidence.takeIf { it != FrequencyEvidence.NONE } ?: FrequencyEvidence.BARE_DAILY
+    internal fun tierOf(p: ParsedLabel) = if (p.frequency == null) FrequencyEvidence.NONE else p.frequencyEvidence.takeIf { it != FrequencyEvidence.NONE } ?: FrequencyEvidence.BARE_DAILY
 
     internal fun single(value: FrequencyKind, tier: FrequencyEvidence, sources: List<ScanSource>, lines: List<String>): MergedField<FrequencyKind> =
         if (tier == FrequencyEvidence.BARE_DAILY) {
@@ -235,6 +243,8 @@ object ScanMerger {
         } else {
             MergedField(value, FieldStatus.CLEAN, sources, lines, tier = tier)
         }
+
+    const val VARYING_DOSE_NOTE = "The amount differs between the times of day on this label. Enter the amount for each time from your bottle."
 
     const val BARE_DAILY_NOTE = "Only the word \"daily\" was read. A missing \"twice\" or \"three times\" would look the same, so check how often on your bottle."
 

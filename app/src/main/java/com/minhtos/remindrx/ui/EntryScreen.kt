@@ -285,6 +285,7 @@ private fun FormStep(
         OutlinedTextField(draft.strength, { v -> update { it.copy(strength = v) } }, label = { Text("Strength (optional, e.g. 50 mg)") }, supportingText = { fromLabel(LabelField.STRENGTH) }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(draft.form, { v -> update { it.copy(form = v) } }, label = { Text("Form (optional, e.g. tablet)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(draft.doseText, { v -> update { it.copy(doseText = v) } }, label = { Text("Amount each time (optional, e.g. 1 tablet)") }, supportingText = { fromLabel(LabelField.DOSE) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        merged?.let { if (draft.doseText.isBlank()) DoseCallout(it) }
 
         SectionTitle("How often?")
         if (draft.frequencyUnreadable) NoticeBanner(EntryDraft.FREQUENCY_UNREADABLE_NOTICE, warning = true)

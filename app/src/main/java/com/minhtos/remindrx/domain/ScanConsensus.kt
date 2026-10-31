@@ -30,7 +30,8 @@ data class ConsensusResult(
 /**
  * Per-field mode voting over the parses of successive accepted OCR frames. Pure Kotlin, not thread-safe.
  * Null/blank values and a NONE meal relation are "no evidence" and never vote. Ties go to the tied value
- * seen most recently. It only combines what [LabelParser] produced, so it never invents a value.
+ * seen most recently. Frequency is the exception: only frames at the strongest evidence tier vote on its value.
+ * It only combines what [LabelParser] produced, so it never invents a value.
  */
 class ScanConsensus(private val stabilityWindow: Int = STABILITY_WINDOW) {
     private class Frame(val text: String, val parsed: ParsedLabel)
@@ -68,10 +69,13 @@ class ScanConsensus(private val stabilityWindow: Int = STABILITY_WINDOW) {
             @Suppress("UNCHECKED_CAST")
             return winners.getValue(f)?.first as T?
         }
+        // Different amounts at different anchors in ANY accepted frame: never flatten to a single amount.
+        val doseVaries = frames.any { it.parsed.doseVaries }
         val parsed = ParsedLabel(
             name = surfaceName(winners.getValue(ConsensusField.NAME)?.first as String?),
             strength = win<String>(ConsensusField.STRENGTH).orEmpty(),
-            doseText = win<String>(ConsensusField.DOSE_TEXT).orEmpty(),
+            doseText = if (doseVaries) "" else win<String>(ConsensusField.DOSE_TEXT).orEmpty(),
+            doseVaries = doseVaries,
             frequency = win(ConsensusField.FREQUENCY),
             frequencyEvidence = winningEvidence(win<FrequencyKind>(ConsensusField.FREQUENCY)),
             mealRelation = win<MealRelation>(ConsensusField.MEAL_RELATION) ?: MealRelation.NONE,
@@ -86,10 +90,16 @@ class ScanConsensus(private val stabilityWindow: Int = STABILITY_WINDOW) {
         return ConsensusResult(parsed, fields, frames.size, best?.text, best?.let { LabelParser.supportingLines(it.text) } ?: LabelParser.SupportingLines.EMPTY)
     }
 
-    /** Strongest evidence tier among the frames that read the winning frequency (a frame that dropped "twice" is weaker, not contradictory). */
+    /**
+     * The session's frequency tier: the strongest evidence tier any accepted frame offers (EXPLICIT_COUNT > ANCHORED_DAILY
+     * > BARE_DAILY). Only frames at this tier vote on the frequency value, so a few explicit "twice" frames outweigh any
+     * number of bare "daily" frames (a dropped "twice" looks exactly like a bare "daily").
+     */
+    private fun sessionFrequencyTier(): FrequencyEvidence =
+        frames.maxOfOrNull { ScanMerger.tierOf(it.parsed) } ?: FrequencyEvidence.NONE
+
     private fun winningEvidence(winner: FrequencyKind?): FrequencyEvidence =
-        if (winner == null) FrequencyEvidence.NONE
-        else frames.filter { it.parsed.frequency == winner }.maxOfOrNull { it.parsed.frequencyEvidence } ?: FrequencyEvidence.NONE
+        if (winner == null) FrequencyEvidence.NONE else sessionFrequencyTier()
 
     /** The field's vote key for one frame: null when the frame offers no evidence. */
     private fun key(field: ConsensusField, p: ParsedLabel): Any? = when (field) {
@@ -107,7 +117,9 @@ class ScanConsensus(private val stabilityWindow: Int = STABILITY_WINDOW) {
     private fun winner(field: ConsensusField): Pair<Any, Int>? {
         val counts = HashMap<Any, Int>()
         val last = HashMap<Any, Int>()
+        val topTier = if (field == ConsensusField.FREQUENCY) sessionFrequencyTier() else null
         frames.forEachIndexed { i, f ->
+            if (topTier != null && ScanMerger.tierOf(f.parsed) < topTier) return@forEachIndexed
             key(field, f.parsed)?.let { counts[it] = (counts[it] ?: 0) + 1; last[it] = i }
         }
         val top = counts.maxWithOrNull(compareBy({ it.value }, { last.getValue(it.key) })) ?: return null
