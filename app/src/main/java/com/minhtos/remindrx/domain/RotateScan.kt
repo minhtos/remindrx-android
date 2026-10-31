@@ -40,10 +40,13 @@ object RotateScan {
         frameTexts: List<String>,
         panoramaText: String?,
         panoramaStatus: PanoramaStatus? = null,
+        locked: LockedState = LockedState.EMPTY,
     ): MergedScan {
         val drug = match(matcher, consensus, frameSources, frameTexts, panoramaText)
         val hasText = !panoramaText.isNullOrBlank()
-        return ScanMerger.merge(
+        // The final pass is only the CHECK read: the session's locked state is merged against it.
+        return LockedMerge.merge(
+            locked,
             consensus?.takeIf { it.acceptedFrames > 0 }?.let { ChannelRead.of(it) },
             panoramaText?.takeIf { it.isNotBlank() }?.let { ChannelRead.ofText(it) },
             drug,

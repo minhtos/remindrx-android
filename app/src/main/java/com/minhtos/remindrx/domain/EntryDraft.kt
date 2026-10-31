@@ -35,6 +35,7 @@ data class EntryDraft(
     val openDisputes: List<LabelField>
         get() = merged?.disputed.orEmpty().filter { field ->
             when (field) {
+                LabelField.NAME -> name.isBlank()
                 LabelField.STRENGTH -> strength.isBlank()
                 LabelField.DOSE -> doseText.isBlank()
                 LabelField.FREQUENCY -> frequency == null
@@ -45,6 +46,7 @@ data class EntryDraft(
 
     /** Applies the patient's pick for a disputed field. [value] is the candidate's value (frequency candidates are [FrequencyKind]). */
     fun resolve(field: LabelField, value: Any, anchors: Anchors): EntryDraft = when (field) {
+        LabelField.NAME -> copy(name = value.toString())
         LabelField.STRENGTH -> copy(strength = value.toString())
         LabelField.DOSE -> copy(doseText = value.toString())
         LabelField.QUANTITY -> copy(quantity = value.toString())
@@ -97,8 +99,8 @@ data class EntryDraft(
 
     /** Reasons the form cannot continue to the confirm screen; empty means it can. */
     fun problems(): List<String> = buildList {
-        if (name.isBlank()) add("Enter the medication name.")
-        openDisputes.filter { it != LabelField.FREQUENCY }.forEach { add("Your two label reads disagree on ${disputeName(it)}. Choose the one that matches your bottle.") }
+        if (name.isBlank()) add(if (LabelField.NAME in openDisputes) "Your scan and the final check disagree on the medication name. Choose the one that matches your bottle." else "Enter the medication name.")
+        openDisputes.filter { it != LabelField.NAME }.filter { it != LabelField.FREQUENCY }.forEach { add("Your two label reads disagree on ${disputeName(it)}. Choose the one that matches your bottle.") }
         when (frequency) {
             null -> add(if (LabelField.FREQUENCY in openDisputes) "Your two label reads disagree on how often. Choose the one that matches your bottle." else "Choose how often you take it.")
             FrequencyKind.ONCE_WEEKLY -> if (weekday == null) add("Choose the day of the week.")

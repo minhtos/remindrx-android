@@ -119,6 +119,7 @@ fun DisputeCards(draft: EntryDraft, anchors: Anchors, update: ((EntryDraft) -> E
     merged.disputed.forEach { field ->
         val mf = merged.fields.getValue(field)
         val current: Any? = when (field) {
+            LabelField.NAME -> draft.name.ifBlank { null }
             LabelField.STRENGTH -> draft.strength.ifBlank { null }
             LabelField.DOSE -> draft.doseText.ifBlank { null }
             LabelField.QUANTITY -> draft.quantity.ifBlank { null }

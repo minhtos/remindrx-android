@@ -48,6 +48,8 @@ import com.minhtos.remindrx.domain.ConsensusField
 import com.minhtos.remindrx.domain.ConsensusResult
 import com.minhtos.remindrx.domain.DrugMatch
 import com.minhtos.remindrx.domain.DrugMatcher
+import com.minhtos.remindrx.domain.LockedState
+import com.minhtos.remindrx.domain.SessionLocks
 import com.minhtos.remindrx.domain.PanoramaStatus
 import com.minhtos.remindrx.domain.Gray
 import com.minhtos.remindrx.domain.LabelStitcher
@@ -76,6 +78,8 @@ class RotateScanResult(
     val frameTexts: List<String>,
     val panorama: Gray?,
     val panoramaStatus: PanoramaStatus,
+    /** What the session locked in; Done's final pass is merged against it as the check read. */
+    val locks: LockedState,
 )
 
 /**
@@ -90,6 +94,8 @@ fun RotateScan(onDone: (RotateScanResult) -> Unit, onCancel: () -> Unit, onFaile
     val lifecycleOwner = LocalLifecycleOwner.current
     val previewView = remember { PreviewView(context) }
     val consensus = remember { ScanConsensus() }
+    val sessionLocks = remember { SessionLocks() }
+    var locked by remember { mutableStateOf(LockedState.EMPTY) }
     val stitcher = remember { LabelStitcher() }
     var result by remember { mutableStateOf(consensus.result()) }
     var progress by remember { mutableStateOf(PanoramaProgress()) }
@@ -107,6 +113,8 @@ fun RotateScan(onDone: (RotateScanResult) -> Unit, onCancel: () -> Unit, onFaile
             if (stitcher.state == StitchState.COLLECTING) {
                 consensus.add(text)
                 result = consensus.result()
+                sessionLocks.observe(result)
+                locked = sessionLocks.state()
             }
         }
     }
@@ -173,6 +181,8 @@ fun RotateScan(onDone: (RotateScanResult) -> Unit, onCancel: () -> Unit, onFaile
             val fragments = consensus.frameFragments(snapshot.parsed.strength.ifBlank { null })
             val texts = consensus.frameTexts
             drugMatch = withContext(Dispatchers.Default) { RotateScan.match(matcher, snapshot, fragments, texts, null) }
+            drugMatch?.let { sessionLocks.offer(it) }
+            locked = sessionLocks.state()
         }
     }
     DisposableEffect(Unit) {
@@ -188,7 +198,7 @@ fun RotateScan(onDone: (RotateScanResult) -> Unit, onCancel: () -> Unit, onFaile
         stitcher.finish()
         val strip = if (stitcher.canFinish) stitcher.panorama() else null
         val strength = consensus.result().parsed.strength.ifBlank { null }
-        onDone(RotateScanResult(consensus.result(), consensus.frameFragments(strength), consensus.frameTexts, strip, PanoramaStatus.of(stitcher.accepted, strip != null)))
+        onDone(RotateScanResult(consensus.result(), consensus.frameFragments(strength), consensus.frameTexts, strip, PanoramaStatus.of(stitcher.accepted, strip != null), sessionLocks.state()))
     }
 
     val panoramaUsable = shown != null && (finished || progress.canFinish)
