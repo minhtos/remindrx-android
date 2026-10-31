@@ -127,7 +127,8 @@ class LabelParserTest {
     @Test fun biweeklyIsNull() = assertNull(freq("Take 1 tablet bi-weekly"))
     @Test fun everyThreeDaysIsNull() = assertNull(freq("Take 1 tablet every 3 days"))
     @Test fun everyOtherWeekIsNull() = assertNull(freq("Take 1 tablet every other week"))
-    @Test fun morningAndEveningWithoutCountIsNull() = assertNull(freq("Take 1 tablet every morning and evening"))
+    // Re-based (was: null "don't guess"): morning and evening are two enumerated anchors, which are the count (M3 tiers brief).
+    @Test fun morningAndEveningEnumerateTwice() = assertEquals(FrequencyKind.TWICE_DAILY, freq("Take 1 tablet every morning and evening"))
     @Test fun conflictingCountsAreNull() = assertNull(freq("Take 1 tablet twice daily, then three times daily"))
     @Test fun inTheMorningAloneIsNull() = assertNull(freq("Take 1 tablet in the morning"))
 

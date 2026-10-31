@@ -9,7 +9,8 @@ enum class TimeHint { MORNING, EVENING, BEDTIME }
 /**
  * How much of the frequency the label text actually said. Additive evidence for the scan merger; it never changes
  * which [FrequencyKind] the parser returns.
- * - [EXPLICIT_COUNT]: a count or schedule ("twice daily", "2 times daily", "once daily", TID/QID, weekly...).
+ * - [EXPLICIT_COUNT]: a count or schedule ("twice daily", "2 times daily", "once daily", TID/QID, weekly...), or two or
+ *   more enumerated administration anchors ("once in the morning and once in the evening").
  * - [ANCHORED_DAILY]: a bare "daily" (or "every morning") plus one singular anchor (morning/evening/bedtime).
  * - [BARE_DAILY]: "daily" and nothing else; a dropped "twice" would look exactly like this.
  * - [NONE]: no frequency read.
@@ -33,6 +34,8 @@ data class ParsedLabel(
     val timeHint: TimeHint? = null,
     val quantity: Int? = null,
     val fillDate: LocalDate? = null,
+    /** The sig gives different amounts at different anchors ("2 in the morning, 1 in the evening"); [doseText] is blank then. */
+    val doseVaries: Boolean = false,
 )
 
 /**
@@ -49,10 +52,12 @@ object LabelParser {
         val (name, strength) = nameAndStrength(lines)
         val frequency = frequency(sig)
         val timeHint = if (frequency == FrequencyKind.ONCE_DAILY) timeHint(sig) else null
+        val doseVaries = frequency != null && doseVaries(sig)
         return ParsedLabel(
             name = name,
             strength = strength,
-            doseText = doseText(sig),
+            doseText = if (doseVaries) "" else doseText(sig),
+            doseVaries = doseVaries,
             frequency = frequency,
             frequencyEvidence = frequencyEvidence(sig, frequency, timeHint),
             mealRelation = mealRelation(sig),
@@ -88,12 +93,16 @@ object LabelParser {
             if (has("\\b(?:three|3)\\s*(?:times|x)\\b|\\btid\\b", sig)) add(FrequencyKind.THREE_TIMES_DAILY)
             if (has("\\btwice\\b|\\b(?:two|2)\\s*(?:times|x)\\b|\\bbid\\b", sig)) add(FrequencyKind.TWICE_DAILY)
         }
-        if (counts.size == 1) return counts.single()
+        val anchors = enumeratedAnchors(sig)
+        // An enumerated anchor count that disagrees with a stated count is a conflict: flagged (null), never auto-picked.
+        if (counts.size == 1) return counts.single().takeIf { anchors < 2 || anchorFrequency(anchors) == it }
         if (counts.size > 1) return null
         // Any other explicit count ("5 times daily") must not fall through to the daily rules below.
         if (has("\\b(?:[05-9]|\\d{2,}|five|six|seven|eight|nine|ten)\\s*(?:times|x)\\b", sig)) return null
 
-        // "Every morning and evening" is twice a day in other words; without a count, don't guess.
+        // Two or more enumerated anchors ARE the count ("once in the morning and once in the evening" = twice a day).
+        if (anchors >= 2) return anchorFrequency(anchors)
+        // Morning and evening joined by "or" say nothing about how many; don't guess.
         if (has(morning, sig) && has(evening, sig)) return null
         if (has("\\bonce\\b|\\bone time\\b|\\b1\\s*(?:time|x)\\b|\\bdaily\\b|every day|each day|\\bqd\\b|\\bqam\\b|\\bqpm\\b", sig) ||
             has("every\\s+(?:morning|evening|night)\\b|$bedtime|$evening", sig)
@@ -101,6 +110,52 @@ object LabelParser {
             return FrequencyKind.ONCE_DAILY
         }
         return null
+    }
+
+    // ---- enumerated administration anchors ----------------------------------------------------
+
+    /**
+     * Anchor vocabulary, one regex per time-of-day slot; synonyms share a slot so "breakfast" and "in the morning" are
+     * one anchor, not two. Meal RELATIONS ("with food", "with meals") are deliberately not in the vocabulary.
+     */
+    private val anchorSlots = listOf(
+        "\\bmornings?\\b|\\bqam\\b|\\bbreakfast\\b",
+        "\\bnoon\\b|\\bmidday\\b|\\blunch\\b",
+        "\\bevenings?\\b|\\bnights?\\b|\\bnightly\\b|\\bqpm\\b|\\bdinner\\b|\\bsupper\\b",
+        bedtime,
+    )
+    private val anyAnchor = anchorSlots.joinToString("|") { "(?:$it)" }
+
+    /**
+     * Distinct administration anchors the sig enumerates; 0 when the wording does not enumerate (an "or" between
+     * anchors, or an "every other morning" style interval, which keeps its existing handling).
+     */
+    internal fun enumeratedAnchors(sig: String): Int {
+        if (has("every\\s+(?:other|second|\\d+|two|three)\\s+(?:morning|evening|night)", sig)) return 0
+        if (has("(?:$anyAnchor)\\s+or\\s+(?:(?:in|at|with|every|each|the|before|after)\\s+)*(?:$anyAnchor)", sig)) return 0
+        return anchorSlots.count { has(it, sig) }
+    }
+
+    private fun anchorFrequency(count: Int): FrequencyKind? = when (count) {
+        2 -> FrequencyKind.TWICE_DAILY
+        3 -> FrequencyKind.THREE_TIMES_DAILY
+        4 -> FrequencyKind.FOUR_TIMES_DAILY
+        else -> null
+    }
+
+    private const val DOSE_AMOUNT = "\\d+\\s+\\d/\\d|\\d/\\d|[1-9]\\d?|one|two|three|four|half"
+    private val amountBeforeAnchor = Regex("\\b($DOSE_AMOUNT)\\b(?=\\s*(?:\\(s\\))?\\s*(?:tablets?|tabs?|capsules?|caps?|softgels?|pills?)\\b|\\s+(?:in|at|with|every|each|before|after|the)\\b|\\s*$)")
+
+    /** Enumerated anchors that carry different amounts ("2 tablets in the morning and 1 in the evening"). */
+    internal fun doseVaries(sig: String): Boolean {
+        if (enumeratedAnchors(sig) < 2) return false
+        var from = 0
+        val amounts = Regex(anyAnchor).findAll(sig).mapNotNull { m ->
+            val segment = sig.substring(from, m.range.first)
+            from = m.range.last + 1
+            amountBeforeAnchor.findAll(segment).lastOrNull()?.groupValues?.get(1)?.let { words[it] ?: it }
+        }.toList()
+        return amounts.distinct().size > 1
     }
 
     /** Classifies the evidence behind a non-null [frequency]; a null frequency is always NONE. */
