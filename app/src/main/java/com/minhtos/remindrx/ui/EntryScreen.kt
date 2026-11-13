@@ -46,20 +46,24 @@ import com.minhtos.remindrx.domain.LabelField
 import com.minhtos.remindrx.domain.LabelParser
 import com.minhtos.remindrx.domain.MealRelation
 import com.minhtos.remindrx.domain.MedicationInfo
+import com.minhtos.remindrx.domain.RotateScan
 import com.minhtos.remindrx.domain.StartDay
 import com.minhtos.remindrx.domain.Summary
 import com.minhtos.remindrx.ocr.LabelOcr
+import com.minhtos.remindrx.ocr.PanoramaOcr
 import com.minhtos.remindrx.ui.theme.Tokens
 import java.io.File
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class EntryViewModel(private val graph: Graph, private val editingMedicationId: Long?, startWithScan: Boolean) : ViewModel() {
     private val _draft = MutableStateFlow(EntryDraft())
@@ -75,6 +79,10 @@ class EntryViewModel(private val graph: Graph, private val editingMedicationId: 
     /** The recognized text, verbatim, for the "What the camera read" view. */
     private val _ocrText = MutableStateFlow<String?>(null)
     val ocrText: StateFlow<String?> = _ocrText.asStateFlow()
+
+    /** Path of the flattened panorama PNG in the app cache (panoramic scan only), for "View the label scan". */
+    private val _scanImagePath = MutableStateFlow<String?>(null)
+    val scanImagePath: StateFlow<String?> = _scanImagePath.asStateFlow()
 
     /** The confirm screen is a separate step: nothing is saved or scheduled until [confirm]. */
     private val _confirming = MutableStateFlow(false)
@@ -118,6 +126,58 @@ class EntryViewModel(private val graph: Graph, private val editingMedicationId: 
         }
     }
 
+    /**
+     * Rotate scan finished: the stitched strip (if one was usable) is saved as a cache PNG and read once; then both
+     * channels and the drug matcher are merged. Same prefill-only hand-off as the other paths: the patient still
+     * resolves disputes, reviews and confirms.
+     */
+    fun useRotate(context: Context, r: RotateScanResult) {
+        if (_scanState.value == ScanState.Reading) return
+        _scanState.value = ScanState.Reading
+        viewModelScope.launch {
+            var saved: File? = null
+            var panoramaText: String? = null
+            if (r.panorama != null) {
+                try {
+                    val bitmap = withContext(Dispatchers.Default) { PanoramaOcr.forOcr(r.panorama) }
+                    saved = withContext(Dispatchers.IO) {
+                        File.createTempFile("label-scan-", ".png", context.cacheDir).also { f ->
+                            f.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                        }
+                    }
+                    panoramaText = PanoramaOcr.read(bitmap)
+                } catch (e: Exception) {
+                    saved?.delete()
+                    saved = null
+                    panoramaText = null
+                }
+            }
+            val liveUsable = r.consensus.acceptedFrames > 0
+            val stripText = panoramaText
+            if (!liveUsable && stripText.isNullOrBlank()) {
+                saved?.delete()
+                _scanState.value = ScanState.Failed("No text was found in the rotate scan. Try again with more light, use a photo, or enter it yourself.")
+                return@launch
+            }
+            val merged = withContext(Dispatchers.Default) {
+                RotateScan.combine(graph.drugMatcher, r.consensus.takeIf { liveUsable }, r.frameFragments, r.frameTexts, stripText, r.panoramaStatus, r.locks)
+            }
+            clearScanImage()
+            _scanImagePath.value = saved?.takeIf { !stripText.isNullOrBlank() }?.path
+            _ocrText.value = r.consensus.bestFrameText
+            _draft.value = EntryDraft.fromMerged(merged, anchors)
+            _scanState.value = ScanState.Idle
+            _scanning.value = false
+        }
+    }
+
+    private fun clearScanImage() {
+        _scanImagePath.value?.let { File(it).delete() }
+        _scanImagePath.value = null
+    }
+
+    override fun onCleared() = clearScanImage()
+
     fun update(change: (EntryDraft) -> EntryDraft) = _draft.update(change)
     fun review() { if (_draft.value.canContinue) _confirming.value = true }
     fun backToEdit() { _confirming.value = false }
@@ -141,6 +201,7 @@ fun EntryScreen(medicationId: Long?, startWithScan: Boolean, onDone: () -> Unit,
     val scanning by vm.scanning.collectAsStateWithLifecycle()
     val scanState by vm.scanState.collectAsStateWithLifecycle()
     val ocrText by vm.ocrText.collectAsStateWithLifecycle()
+    val scanImagePath by vm.scanImagePath.collectAsStateWithLifecycle()
     val confirming by vm.confirming.collectAsStateWithLifecycle()
     val saving by vm.saving.collectAsStateWithLifecycle()
 
@@ -150,11 +211,12 @@ fun EntryScreen(medicationId: Long?, startWithScan: Boolean, onDone: () -> Unit,
     BackHandler(enabled = confirming) { vm.backToEdit() }
 
     if (scanning) {
-        ScanStep(state = scanState, onImage = { vm.readImage(context.applicationContext, it) }, onManual = vm::skipScan, onCancel = onCancel)
+        ScanStep(state = scanState, onImage = { vm.readImage(context.applicationContext, it) }, onRotate = { vm.useRotate(context.applicationContext, it) }, onManual = vm::skipScan, onCancel = onCancel)
     } else if (confirming) {
         ConfirmStep(
             draft = draft,
             ocrText = ocrText,
+            scanImagePath = scanImagePath,
             anchors = vm.anchors,
             editing = medicationId != null,
             askPermission = askPermission,
@@ -172,7 +234,7 @@ fun EntryScreen(medicationId: Long?, startWithScan: Boolean, onDone: () -> Unit,
             onBack = vm::backToEdit,
         )
     } else {
-        FormStep(draft = draft, ocrText = ocrText, anchors = vm.anchors, editing = medicationId != null, update = vm::update, onReview = vm::review, onCancel = onCancel)
+        FormStep(draft = draft, ocrText = ocrText, scanImagePath = scanImagePath, anchors = vm.anchors, editing = medicationId != null, update = vm::update, onReview = vm::review, onCancel = onCancel)
     }
 }
 
@@ -183,6 +245,7 @@ private val weekdays = DayOfWeek.entries
 private fun FormStep(
     draft: EntryDraft,
     ocrText: String?,
+    scanImagePath: String?,
     anchors: com.minhtos.remindrx.domain.Anchors,
     editing: Boolean,
     update: ((EntryDraft) -> EntryDraft) -> Unit,
@@ -192,6 +255,7 @@ private fun FormStep(
     var editingTime by remember { mutableStateOf<Int?>(null) }
     var pickingDate by remember { mutableStateOf(false) }
     var showingRead by remember { mutableStateOf(false) }
+    var showingEvidence by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier.verticalScroll(rememberScrollState()).padding(Tokens.GapLarge),
@@ -199,22 +263,33 @@ private fun FormStep(
     ) {
         Text(if (editing) "Edit medication" else "Add medication", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
 
+        val merged = draft.merged
         if (draft.label != null) {
             NoticeBanner("Some details below were read from your label. Check each one against the bottle before you continue.")
-            if (ocrText != null) {
+            if (merged != null) {
+                ChannelNotes(merged)
+                DisputeCards(draft, anchors, update)
+                OutlinedButton(onClick = { showingEvidence = true }, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text("Check against the label") }
+            } else if (ocrText != null) {
                 OutlinedButton(onClick = { showingRead = true }, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text("What the camera read") }
             }
         }
 
         SectionTitle("Medication")
         val fromLabel = @Composable { field: LabelField -> if (draft.fromLabel(field)) FromLabelTag() }
-        OutlinedTextField(draft.name, { v -> update { it.copy(name = v) } }, label = { Text("Name") }, supportingText = { fromLabel(LabelField.NAME) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(
+            draft.name, { v -> update { it.copy(name = v) } }, label = { Text("Name") },
+            supportingText = { if (merged != null && draft.name == merged.name.value) NameSourceTag(merged) else fromLabel(LabelField.NAME) },
+            singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
         OutlinedTextField(draft.strength, { v -> update { it.copy(strength = v) } }, label = { Text("Strength (optional, e.g. 50 mg)") }, supportingText = { fromLabel(LabelField.STRENGTH) }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(draft.form, { v -> update { it.copy(form = v) } }, label = { Text("Form (optional, e.g. tablet)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(draft.doseText, { v -> update { it.copy(doseText = v) } }, label = { Text("Amount each time (optional, e.g. 1 tablet)") }, supportingText = { fromLabel(LabelField.DOSE) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        merged?.let { if (draft.doseText.isBlank()) DoseCallout(it) }
 
         SectionTitle("How often?")
         if (draft.frequencyUnreadable) NoticeBanner(EntryDraft.FREQUENCY_UNREADABLE_NOTICE, warning = true)
+        merged?.let { FrequencyCallout(it, draft) }
         fromLabel(LabelField.FREQUENCY)
         Column {
             FrequencyKind.entries.forEach { f ->
@@ -277,6 +352,7 @@ private fun FormStep(
     }
 
     if (showingRead && ocrText != null) CameraReadDialog(ocrText) { showingRead = false }
+    if (showingEvidence && draft.merged != null) EvidenceDialog(scanImagePath, draft.merged, ocrText) { showingEvidence = false }
     editingTime?.let { index ->
         TimePickerDialog(
             initial = draft.times[index],
@@ -303,6 +379,7 @@ private fun FormStep(
 private fun ConfirmStep(
     draft: EntryDraft,
     ocrText: String?,
+    scanImagePath: String?,
     anchors: com.minhtos.remindrx.domain.Anchors,
     editing: Boolean,
     askPermission: Boolean,
@@ -313,6 +390,8 @@ private fun ConfirmStep(
     val today = LocalDate.now()
     val directions = draft.toDirections(today)
     var showingRead by remember { mutableStateOf(false) }
+    var showingScan by remember { mutableStateOf(false) }
+    var showingEvidence by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier.verticalScroll(rememberScrollState()).padding(Tokens.GapLarge),
         verticalArrangement = Arrangement.spacedBy(Tokens.GapLarge),
@@ -328,8 +407,17 @@ private fun ConfirmStep(
         if (labelFields.isNotEmpty()) {
             NoticeBanner("Read from your label: ${labelFields.joinToString(", ") { labelFieldName(it) }}. Check each one against the bottle.")
         }
-        if (ocrText != null) {
-            OutlinedButton(onClick = { showingRead = true }, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text("What the camera read") }
+        draft.merged?.let { merged ->
+            draft.frequency?.let { FrequencyCallout(merged, draft) }
+            ChannelNotes(merged)
+            OutlinedButton(onClick = { showingEvidence = true }, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text("Check against the label") }
+        } ?: run {
+            if (ocrText != null) {
+                OutlinedButton(onClick = { showingRead = true }, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text("What the camera read") }
+            }
+        }
+        if (scanImagePath != null) {
+            OutlinedButton(onClick = { showingScan = true }, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text("View the label scan") }
         }
         if (askPermission) {
             Text("After you confirm, Android will ask to allow notifications so your reminders can appear.", style = MaterialTheme.typography.bodyMedium)
@@ -338,6 +426,8 @@ private fun ConfirmStep(
         OutlinedButton(onClick = onBack, enabled = !saving, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget)) { Text("Go back and edit") }
     }
     if (showingRead && ocrText != null) CameraReadDialog(ocrText) { showingRead = false }
+    if (showingEvidence && draft.merged != null) EvidenceDialog(scanImagePath, draft.merged, ocrText) { showingEvidence = false }
+    if (showingScan && scanImagePath != null) LabelScanViewer(scanImagePath) { showingScan = false }
 }
 
 private fun labelFieldName(field: LabelField): String = when (field) {

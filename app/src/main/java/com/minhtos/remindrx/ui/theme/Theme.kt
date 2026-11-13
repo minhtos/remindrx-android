@@ -20,6 +20,10 @@ object Tokens {
     val Gap = 8.dp
     val GapLarge = 16.dp
     val StateIconSize = 24.dp
+    val PanoramaPreviewHeight = 96.dp
+    val PanoramaViewerHeight = 200.dp
+    val PlainBorder = 1.dp
+    val SelectedBorder = 3.dp
 }
 
 private val LightColors = lightColorScheme(

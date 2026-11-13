@@ -68,19 +68,36 @@ sealed interface ScanState {
  * gallery and manual entry fully usable.
  */
 @Composable
-fun ScanStep(state: ScanState, onImage: (Uri) -> Unit, onManual: () -> Unit, onCancel: () -> Unit) {
+fun ScanStep(
+    state: ScanState,
+    onImage: (Uri) -> Unit,
+    onRotate: (RotateScanResult) -> Unit,
+    onManual: () -> Unit,
+    onCancel: () -> Unit,
+) {
     val context = LocalContext.current
     var cameraOn by remember { mutableStateOf(false) }
+    var rotateOn by remember { mutableStateOf(false) }
+    var wantRotate by remember { mutableStateOf(false) }
     var cameraDenied by remember { mutableStateOf(false) }
     var cameraFailed by remember { mutableStateOf(false) }
 
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let(onImage) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         cameraDenied = !granted
-        cameraOn = granted
+        if (wantRotate) rotateOn = granted else cameraOn = granted
     }
 
     BackHandler(enabled = cameraOn) { cameraOn = false }
+
+    if (rotateOn) {
+        RotateScan(
+            onDone = { rotateOn = false; onRotate(it) },
+            onCancel = { rotateOn = false },
+            onFailed = { rotateOn = false; cameraFailed = true },
+        )
+        return
+    }
 
     if (cameraOn) {
         CameraCapture(
@@ -121,6 +138,7 @@ fun ScanStep(state: ScanState, onImage: (Uri) -> Unit, onManual: () -> Unit, onC
         Button(
             onClick = {
                 cameraFailed = false
+                wantRotate = false
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                     cameraOn = true
                 } else {
@@ -130,6 +148,19 @@ fun ScanStep(state: ScanState, onImage: (Uri) -> Unit, onManual: () -> Unit, onC
             enabled = !busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget),
         ) { Text("Take a photo of the label") }
+        Button(
+            onClick = {
+                cameraFailed = false
+                wantRotate = true
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    rotateOn = true
+                } else {
+                    permission.launch(Manifest.permission.CAMERA)
+                }
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.MinTouchTarget),
+        ) { Text("Rotate scan — turn the bottle") }
         OutlinedButton(
             onClick = { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
             enabled = !busy,

@@ -1,0 +1,19 @@
+{
+  "_readme": [
+    "HAND-CURATED supplement class entries. This is NOT NDC Directory data and must never be described as such.",
+    "Why it exists: prenatal vitamins and multivitamins sit in the NDC Directory under 'unapproved drug other' (excluded on",
+    "purpose) as ~15-component products, so the generator cannot derive the classes patients actually scan.",
+    "build_drug_list.py merges 'entries' into drugs.json verbatim and counts them separately in drugs-PROVENANCE.md.",
+    "Entry schema = the generated one: n name, b brand/label synonyms, s/u first strength (0 and '' when none),",
+    "f dosage form, c product NDCs (always [] here: a class has none), k strength components.",
+    "k: [] means NO strength components (formulations vary): the matcher never prunes it by a frame strength, and its",
+    "presence does not satisfy a strength constraint either; name tokens decide.",
+    "Scope is deliberately minimal. Additions are Minh's call, one justification each."
+  ],
+  "entries": [
+    {"n": "Prenatal Vitamins", "b": ["Prenatal Vitamin", "Prenatal Multivitamin", "Prenatal Multivitamins"], "s": 28, "u": "mg", "f": "tablet", "c": [], "k": [[28, "mg"], [0.8, "mg"]]},
+    {"n": "Prenatal Vitamins", "b": ["Prenatal Vitamin", "Prenatal Multivitamin", "Prenatal Multivitamins"], "s": 28, "u": "mg", "f": "capsule", "c": [], "k": [[28, "mg"], [0.8, "mg"]]},
+    {"n": "Multivitamin", "b": ["Multivitamins", "Multiple Vitamin", "Multiple Vitamins", "Multi-Vitamin"], "s": 0, "u": "", "f": "tablet", "c": [], "k": []},
+    {"n": "Multivitamin", "b": ["Multivitamins", "Multiple Vitamin", "Multiple Vitamins", "Multi-Vitamin"], "s": 0, "u": "", "f": "capsule", "c": [], "k": []}
+  ]
+}

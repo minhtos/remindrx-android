@@ -25,7 +25,35 @@ data class EntryDraft(
     val fillDate: LocalDate? = null,
     /** What the label scan suggested, kept so the UI can mark fields that still hold the label's value. Null for manual entry. */
     val label: ParsedLabel? = null,
+    /** The combined rotate-scan merge behind [label]: statuses, flags, disputes and evidence lines. Null for photo and manual entry. */
+    val merged: MergedScan? = null,
 ) {
+    /**
+     * Disputed fields start blank/unset, so a dispute is open exactly while its field is still empty. Tapping a choice,
+     * typing a value or picking a frequency all resolve it.
+     */
+    val openDisputes: List<LabelField>
+        get() = merged?.disputed.orEmpty().filter { field ->
+            when (field) {
+                LabelField.NAME -> name.isBlank()
+                LabelField.STRENGTH -> strength.isBlank()
+                LabelField.DOSE -> doseText.isBlank()
+                LabelField.FREQUENCY -> frequency == null
+                LabelField.QUANTITY -> quantity.isBlank()
+                else -> false
+            }
+        }
+
+    /** Applies the patient's pick for a disputed field. [value] is the candidate's value (frequency candidates are [FrequencyKind]). */
+    fun resolve(field: LabelField, value: Any, anchors: Anchors): EntryDraft = when (field) {
+        LabelField.NAME -> copy(name = value.toString())
+        LabelField.STRENGTH -> copy(strength = value.toString())
+        LabelField.DOSE -> copy(doseText = value.toString())
+        LabelField.QUANTITY -> copy(quantity = value.toString())
+        LabelField.FREQUENCY -> withFrequency(value as FrequencyKind, anchors)
+        else -> this
+    }
+
     /** True while the field still holds a non-blank value read from the label (an edit by the patient clears the mark). */
     fun fromLabel(field: LabelField): Boolean {
         val l = label ?: return false
@@ -43,7 +71,8 @@ data class EntryDraft(
     val labelFields: List<LabelField> get() = LabelField.entries.filter { fromLabel(it) }
 
     /** The scan could not tell how often; shown until the patient picks. Never defaulted. */
-    val frequencyUnreadable: Boolean get() = label != null && label.frequency == null && frequency == null
+    val frequencyUnreadable: Boolean
+        get() = label != null && label.frequency == null && frequency == null && merged?.frequency?.status != FieldStatus.DISPUTED
 
 
     fun withFrequency(value: FrequencyKind, anchors: Anchors): EntryDraft = copy(
@@ -70,9 +99,10 @@ data class EntryDraft(
 
     /** Reasons the form cannot continue to the confirm screen; empty means it can. */
     fun problems(): List<String> = buildList {
-        if (name.isBlank()) add("Enter the medication name.")
+        if (name.isBlank()) add(if (LabelField.NAME in openDisputes) "Your scan and the final check disagree on the medication name. Choose the one that matches your bottle." else "Enter the medication name.")
+        openDisputes.filter { it != LabelField.NAME }.filter { it != LabelField.FREQUENCY }.forEach { add("Your two label reads disagree on ${disputeName(it)}. Choose the one that matches your bottle.") }
         when (frequency) {
-            null -> add("Choose how often you take it.")
+            null -> add(if (LabelField.FREQUENCY in openDisputes) "Your two label reads disagree on how often. Choose the one that matches your bottle." else "Choose how often you take it.")
             FrequencyKind.ONCE_WEEKLY -> if (weekday == null) add("Choose the day of the week.")
             FrequencyKind.EVERY_OTHER_DAY -> if (startDay == null) add("Choose whether it starts today or tomorrow.")
             else -> Unit
@@ -96,6 +126,14 @@ data class EntryDraft(
             doseText = doseText.trim().ifBlank { null },
         )
     }
+
+    /**
+     * The prominent "weak reading" warning for the frequency section: set while the field still holds a value that rests on
+     * a bare "daily" (a provisional reading). Once the patient picks something else, it is theirs and the warning goes.
+     */
+    val frequencyWarning: String?
+        get() = merged?.frequency?.takeIf { it.flag == FieldFlag.NEEDS_CLOSER_LOOK && it.value == frequency }
+            ?.let { it.note ?: "Check how often on your bottle." }
 
     fun quantityDispensed(): Double? = quantityValue?.takeIf { it > 0.0 }
 
@@ -126,6 +164,18 @@ data class EntryDraft(
             }
             if (hinted != null && parsed.frequency == FrequencyKind.ONCE_DAILY) draft = draft.copy(times = listOf(hinted), timesEdited = true)
             return draft
+        }
+
+        /** Prefill from the combined rotate scan. Disputed fields stay empty until the patient picks; flags travel in [merged]. */
+        fun fromMerged(merged: MergedScan, anchors: Anchors): EntryDraft =
+            fromLabel(merged.toParsedLabel(), anchors).copy(form = merged.form.value.orEmpty(), merged = merged)
+
+        fun disputeName(field: LabelField) = when (field) {
+            LabelField.STRENGTH -> "the strength"
+            LabelField.DOSE -> "the amount each time"
+            LabelField.FREQUENCY -> "how often"
+            LabelField.QUANTITY -> "the quantity"
+            else -> field.name.lowercase()
         }
 
         fun from(medication: MedicationInfo, directions: Directions, dispense: DispenseInfo?, today: LocalDate): EntryDraft =
